@@ -4,6 +4,19 @@
 
 ## [开发中]
 
+### 落地页「AI 注册向导」改跳 biz 站 copreg 向导（带分享人参数）
+- 调整 用户要求：跳转到 `/CAA` 的功能改为跳转到 `https://biz.ibanbu.com/copreg.html`，参数照旧带上 ——
+  Hero / Navbar（桌面 + 移动）/ CTA 四个「AI 注册向导」入口全部改到 biz 站的 copreg 主流程，
+  分享人仍由 `appendShareUserUuid` 拼成 `?shareUserUuid=…`；没有分享人时地址不多带空参数
+- 调整 目标地址收敛成 `src/hooks/useShareUserUuid.ts` 导出的 `COPREG_WIZARD_URL` 一份常量：
+  四个入口以前各写各的字面量，改一处漏三处就会有人还走进旧的 `/CAA`
+- 更新 `scripts/check-share-user-uuid.ts`（37 → **40 项**）：新增落地页四个入口都拼同一个常量、
+  目标就是 biz 站 copreg.html（不再出现 `/CAA`）、拼出来的地址带 `?shareUserUuid=` 三条断言
+- 回归：`npm run lint`、`npx tsx scripts/check-share-user-uuid.ts`（40 项）；另用无头 Chrome 打开落地页
+  核对入口（带 `?shareUserUuid=TEST-123` 时 4 个入口都是 `https://biz.ibanbu.com/copreg.html?shareUserUuid=TEST-123`，
+  不带参数时是干净的 `https://biz.ibanbu.com/copreg.html`，移动端菜单展开后那个入口也一致），
+  再直接打开目标地址确认落在第 1 步 `#survey` 且地址栏保留 `shareUserUuid`
+
 ### 第 5 步 · 股东出资（以及主要人员 / 委托书）的绿框判据改成「这一章有没有黄色提示框」
 - 修复 用户报的：「股东出资 的绿色完善状态不对，判断上面有没有黄色提示框就行」——
   原来的判据只看**某几个校验 id**（股东那一章看 `shareholders`、人员看 `roles`、委托书看 `auth`），

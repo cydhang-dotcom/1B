@@ -28,3 +28,12 @@ export function useShareUserUuid(): string | null {
  * 也能用同一份逻辑。
  */
 export { appendShareUserUuid } from '../utils/shareUserUuid';
+
+/**
+ * 落地页「AI 注册向导」跳转的**目标地址**：biz 站的 copreg 向导（`base` 为 `/` 的那一份部署）。
+ *
+ * 为什么留一份常量：Hero / Navbar（桌面 + 移动）/ CTA 四个入口都用它，各写各的就会
+ * 改一处漏三处（以前指向 www 的 `/CAA`，改成 copreg 后更要紧 —— 指向旧页面等于把客户
+ * 送进一个已经不再维护的流程）。分享人由 `appendShareUserUuid` 拼上去，别在这里写死参数。
+ */
+export const COPREG_WIZARD_URL = 'https://biz.ibanbu.com/copreg.html';
