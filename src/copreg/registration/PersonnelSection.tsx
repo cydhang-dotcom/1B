@@ -40,14 +40,6 @@ export const PersonnelSection: React.FC<PersonnelSectionProps> = ({
       basic.singleDirector === '董事'
     : false;
 
-  const hasGeneralManagerExercising = basic
-    ? basic.board === '不设董事会' &&
-      (basic.singleDirector?.includes('总经理') ||
-       basic.singleDirector?.includes('代行') ||
-       basic.singleDirector?.includes('经理') ||
-       !hasDirector)
-    : true;
-
   const hasSupervisor = basic
     ? basic.singleSupervisor === '设 1 名监事' ||
       basic.singleSupervisor === '设1名监事' ||
@@ -60,7 +52,6 @@ export const PersonnelSection: React.FC<PersonnelSectionProps> = ({
 
   const REQUIRED_ROLES = ['法定代表人', '财务负责人', '联系人'];
   if (hasDirector) REQUIRED_ROLES.push('董事');
-  if (hasGeneralManagerExercising) REQUIRED_ROLES.push('总经理');
   if (hasSupervisor) REQUIRED_ROLES.push('监事');
 
   const getPerson = (r: RoleRecord): PersonRecord => {
@@ -125,7 +116,7 @@ export const PersonnelSection: React.FC<PersonnelSectionProps> = ({
                 </span>
               ) : (
                 <span className="text-slate-600 font-medium ml-1">
-                  不设董事会，由总经理代行职权（需设总经理*，不设董事）·
+                  不设董事会，由总经理代行职权（不设董事，总经理选填）·
                 </span>
               )}
               {hasSupervisor ? (
@@ -275,7 +266,7 @@ export const PersonnelSection: React.FC<PersonnelSectionProps> = ({
         )}
 
         <div className="mt-5 pt-3.5 border-t border-slate-100 text-xs text-slate-400 space-y-1">
-          <div>💡 同一人员可兼任多个角色（例如法定代表人可同时兼任董事、总经理或联系人）。</div>
+          <div>💡 法定代表人、财务负责人、联系人可由同一人兼任（同一人员也可同时兼任董事、总经理）。</div>
           <div>⚠️ 法规提示：依据《公司法》第七十四条及第八十三条规定，董事、高级管理人员（经理、财务负责人）不得兼任监事职务。</div>
         </div>
       </div>

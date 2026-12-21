@@ -907,8 +907,8 @@ export const BasicInfoSection: React.FC<BasicInfoSectionProps> = ({
               <UserCheck className="w-4 h-4 text-[#2AA894] shrink-0 mt-0.5" />
               <div>
                 <span className="font-bold">主要人员联动：</span>
-                当前已选择【由总经理代行职务（不设董事）】，主要人员中无需设立【董事】，系统已联动要求【总经理】为
-                <span className="font-bold underline ml-1">必选职务</span>
+                当前已选择【由总经理代行职务（不设董事）】，主要人员中无需设立【董事】，【总经理】可按需指派
+                <span className="font-bold underline ml-1">（非必填）</span>
                 （由总经理行使公司法规定职权）。
               </div>
             </div>

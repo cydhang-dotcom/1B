@@ -213,8 +213,8 @@ export const conflictErrorsOf = (form: RegistrationFullForm): ValidationErrorIte
     );
   }
 
-  // 注：「不设董事会时该不该有总经理」不在这里查 —— 那是**必填**（validate 的 requiredRoles
-  // 会要求指派总经理），不属于「两边对不上」；本文件只报自相矛盾。
+  // 注：总经理 2026-12-21 起改为选填（不设董事会、由总经理代行职务时也一样），所以
+  // 「不设董事会却没指派总经理」不算冲突 —— 本文件只报自相矛盾。
 
   /* ---------- 第 0 章：企业名称 ↔ 组织形式 —— 已整块去掉（2026-10-08） ----------
      名称那一格现在只填**字号（关键词）**（见 `nameHints.ts` 与 docs/copreg-registration-fields.md），

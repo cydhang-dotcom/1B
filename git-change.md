@@ -4,6 +4,24 @@
 
 ## [开发中]
 
+### 第 5 步 · 主要人员：总经理改为选填；法定代表人 / 财务负责人 / 联系人可由同一人兼任
+- 用户口径（2026-12-21）：「企业主要管理人员：法定代表人与财务负责人，联络人可以同一人。总经理改为不是必填项」
+- 调整 `src/copreg/registration/PersonnelSection.tsx`：去掉 `hasGeneralManagerExercising` 与
+  `REQUIRED_ROLES.push('总经理')`（必填只剩三职 + 条件命中时的董事 / 监事）；治理横幅改为
+  「不设董事会，由总经理代行职权（不设董事，总经理选填）」；底部提示改为
+  「法定代表人、财务负责人、联系人可由同一人兼任（同一人员也可同时兼任董事、总经理）」。
+  同一人兼多职本来就是允许的（`conflicts.ts` 只管「同一个角色被两位以上人员同时担任」），这里把文案写明
+- 调整 `src/copreg/components/RegistrationDetailsStep.tsx`：`validate()` 的 `requiredRoles` 不再因
+  「不设董事会 + 由总经理代行职务」强制「总经理」；`BasicInfoSection.tsx` 非董事分支的联动文案从
+  「系统已联动要求【总经理】必选」改为「【总经理】可按需指派（非必填）」；`conflicts.ts` 注释同步
+- 文档：`docs/copreg-registration-fields.md` §1.3（必设角色去掉总经理 + 同一人可兼任说明）、冲突口径第 1 条
+- 自检：`scripts/check-conflicts.ts`（53 → 54 项：新增「同一人兼法定代表人 + 财务负责人 + 联系人（不兼总经理）→ 不报」，
+  并把「总经理代行却没指派总经理」的标签改成选填口径）；`scripts/check-copreg-entry.tsx`
+  （80 → 83 项：SSR 断言总经理无必填星号、三职仍带星号、文案写明三职可同一人、设董事会 / 设监事时董事监事仍必填）；
+  `AGENTS.md` check:entry 计数 80 → 83
+- 回归：`npm run lint`、`npx tsx scripts/check-conflicts.ts`（54 项）、`npm run check:entry`（83 项）；
+  其余 check / 真机 verify 未跑（等发版前整套回归）
+
 ### 第 5 步 · 实际经营办公地址：企业注册阶段不再收场地证明材料
 - 用户口径（2026-12-21）：「实际办公地址在企业注册过程中是不需要办公场地证明材料的；银行开户上门核查的时候需要实际办公地址材料。」
   按用户选定方案：**直接删掉实际经营地址的上传区 + 必填校验**；地址输入框 / 地址性质 / 缺填报错照旧，

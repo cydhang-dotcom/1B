@@ -15,6 +15,7 @@ import { renderToString } from 'react-dom/server';
 import App from '../src/copreg/App';
 import { ProposalStep } from '../src/copreg/components/ProposalStep';
 import { RegistrationDetailsStep } from '../src/copreg/components/RegistrationDetailsStep';
+import { PersonnelSection } from '../src/copreg/registration/PersonnelSection';
 import { ServiceRecordView, ServiceRecordContent } from '../src/copreg/components/ServiceRecordView';
 import { ReviewSection } from '../src/copreg/registration/ReviewSection';
 import {
@@ -612,6 +613,60 @@ check('没有存档时 #payment → 第 1 步', hashNoDraft.step1, `step1=${hash
       !freeUse.includes('居家办公申报') &&
       !freeUse.includes('联合办公/众创工位') &&
       !freeUse.includes('商业租赁'),
+    ''
+  );
+}
+
+/* -------- 第 5 步：主要人员 —— 2026-12-21 起总经理选填；法代/财务负责人/联系人可同一人 -------- */
+
+{
+  const blankBasic = createBlankForm().basic;
+  const htmlOf = (basic: typeof blankBasic) =>
+    renderToString(
+      <PersonnelSection
+        roles={[]}
+        people={{}}
+        basic={basic}
+        onAddPersonnel={() => {}}
+        onEditPersonnel={() => {}}
+        errors={{}}
+      />
+    );
+  const requiredStar = (role: string) =>
+    `${role}<span class="text-rose-500 ml-0.5">*</span>`;
+
+  const html = htmlOf({
+    ...blankBasic,
+    board: '不设董事会',
+    singleDirector: '由总经理代行职务（不设董事）',
+    singleSupervisor: '不设监事',
+  });
+
+  check(
+    '第 5 步·主要人员：不设董事会、由总经理代行职务 → 总经理不再带必填星号，三职仍然必填',
+    html.includes(requiredStar('法定代表人')) &&
+      html.includes(requiredStar('财务负责人')) &&
+      html.includes(requiredStar('联系人')) &&
+      !html.includes(requiredStar('总经理')) &&
+      html.includes('总经理选填'),
+    ''
+  );
+  check(
+    '第 5 步·主要人员：文案写明法定代表人、财务负责人、联系人可由同一人兼任',
+    html.includes('法定代表人、财务负责人、联系人可由同一人兼任'),
+    ''
+  );
+
+  const htmlWithBoard = htmlOf({
+    ...blankBasic,
+    board: '设董事会',
+    singleSupervisor: '设 1 名监事',
+  });
+  check(
+    '第 5 步·主要人员：设董事会 / 设监事时 → 董事、监事仍是必填星号，总经理依旧不是',
+    htmlWithBoard.includes(requiredStar('董事')) &&
+      htmlWithBoard.includes(requiredStar('监事')) &&
+      !htmlWithBoard.includes(requiredStar('总经理')),
     ''
   );
 }

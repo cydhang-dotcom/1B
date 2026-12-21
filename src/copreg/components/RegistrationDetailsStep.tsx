@@ -357,15 +357,8 @@ export const RegistrationDetailsStep: React.FC<RegistrationDetailsStepProps> = (
       b.singleSupervisor === '设1名监事' ||
       b.singleSupervisor === '一名监事';
 
-    const hasGeneralManagerExercising =
-      b.board === '不设董事会' &&
-      (b.singleDirector?.includes('总经理') ||
-       b.singleDirector?.includes('代行') ||
-       b.singleDirector?.includes('经理') ||
-       !hasDirector);
-
     if (hasDirector) requiredRoles.push('董事');
-    if (hasGeneralManagerExercising) requiredRoles.push('总经理');
+    // 2026-12-21 用户确认：总经理不是必填项（不设董事会、由总经理代行职务时也一样）。
     if (hasSupervisor) requiredRoles.push('监事');
 
     requiredRoles.forEach((reqRole) => {

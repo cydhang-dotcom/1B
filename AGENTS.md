@@ -72,7 +72,7 @@ npm run dev            # 本机预览：http://127.0.0.1:5173/1B/copreg.html
 npm run lint           # tsc --noEmit（没开 strict，见 §3）
 npm run build          # 构建 dist-www/（base /OneBiz/）
 npm run build:biz      # 构建 dist-biz/（base /）
-npm run check:entry    # 用 vite SSR 把真实 App 树渲染一遍，验证首屏落点 / 渲染结果（当前 80 项）
+npm run check:entry    # 用 vite SSR 把真实 App 树渲染一遍，验证首屏落点 / 渲染结果（当前 83 项）
 npx tsx scripts/check-xxx.ts   # 单个纯逻辑自检（无需构建）
 node .mcp-work/verify-xxx.mjs  # 单个真机验证（无头 Chrome，需要 dev server 在跑）
 npm run deploy         # 构建并上传（生产发布请让用户确认）
