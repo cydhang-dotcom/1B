@@ -4,6 +4,35 @@
 
 ## [开发中]
 
+### 第 5 步 · 实际经营办公地址：企业注册阶段不再收场地证明材料
+- 用户口径（2026-12-21）：「实际办公地址在企业注册过程中是不需要办公场地证明材料的；银行开户上门核查的时候需要实际办公地址材料。」
+  按用户选定方案：**直接删掉实际经营地址的上传区 + 必填校验**；地址输入框 / 地址性质 / 缺填报错照旧，
+  原位留一行小字：「企业注册阶段无需上传实际办公场地证明材料；银行开户上门核查时才需要提供实际办公地址材料。」
+- 调整 `src/copreg/registration/BasicInfoSection.tsx`：删掉实际经营办公地址那一栏的证明材料上传块
+  （「需上传材料（<性质>）」清单、上传框、已传文件列表、`errors.workFiles` 报错）；上传处理只服务
+  法定注册地址（`handleFileUpload` / `handleRemoveFile` 去掉 target 参数，固定 `regAddressProof` / `regFiles`）；
+  「同法定注册地址」只复制地址与性质（不再 `uid()` 复制 `regFiles` 到 `workFiles`），提示统一为
+  「已复制法定注册地址并同步地址性质」；顶部说明 / 服务商提供的徽标与正文去掉实际经营地址要传材料的说法
+- 调整 `src/copreg/components/RegistrationDetailsStep.tsx`：去掉 `workFiles` 必填校验；
+  `src/copreg/registration/completion.ts`：`panel-05` 的校验 id 去掉 `workFiles`
+- 调整 `src/copreg/registration/addressNatureHints.ts`：实际经营地址的「需上传材料」清单恒为空
+  （`hintOfKind` 只有 reg 取 MATERIALS；`workAddressMaterials()` 保留导出、返回 `[]`），
+  占位 / 缺填报错 / 无偿使用证明的红字强调不变
+- 老数据兼容：`types.ts` 的 `workFiles` 标 `@deprecated`（`slot` 的 `workAddressProof` 仅老存档可能还有）；
+  `createBlankForm` 不再写 `workFiles: []`；服务人员查看页 `ServiceRecordView` 仅当老记录确实带
+  workFiles 附件时才展示；`sanitizeFormAttachments` 仍把它收口成数组（老草稿不会崩）
+- 同步文档 / 契约：`docs/copreg-registration-fields.md` §1.1 / §1.1.1、`docs/openapi/copreg-fill-details.yaml`
+  （删 `workFiles` schema 与样例、slot 说明去掉 `workAddressProof`、提交前自查第 3 条改为只有 `regFiles` 要）、
+  `docs/copreg-dify-tool.md`、`docs/copreg-service-view.md`
+- 自检：`scripts/check-address-nature-hints.ts`（59 项，改为 work 材料清单恒空）、
+  `scripts/check-completion.ts`（25 → 26 项：workFiles 不再影响 panel-05 完成）、
+  `scripts/check-openapi-fill-details.ts`（61 → 62 项：附件位只剩四项 + 界面不再有 workAddressProof）；
+  同步更新 `.mcp-work/verify-address-nature-hints.mjs`（只剩 1 个上传框 / 复制不再搬材料等），未跑
+- 回归：`npm run lint`、`npx tsx scripts/check-address-nature-hints.ts`（59 项）、
+  `check-completion.ts`（26 项）、`check-openapi-fill-details.ts`（62 项）、`check-service-view.ts`（66 项）、
+  `check-file-upload.ts`（46 项）、`check-conflicts.ts`（53 项）、`npm run check:entry`（80 项；SSR 断言
+  原来拿 work 材料条目当「提示词跟着换」的证据，改成拿实际经营地址的缺填报错原文）；真机 verify-address-nature-hints 未跑（等发版前整套回归）
+
 ### 第 5 步 · #fill-details 的接口整理成 OpenAPI 3.1.0（给 Dify 的 Swagger API 工具导入）
 - 新增 `docs/openapi/copreg-fill-details.yaml`：**OpenAPI 3.1.0** 一份，四个操作 ——
   `saveSubscribeOpenInfo`（保存草稿 / 提交申请，请求体恰好 `busUnionId` / `var2` / `savaType`）、

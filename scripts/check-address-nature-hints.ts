@@ -7,7 +7,8 @@
  *   1. **性质选项表**没被顺手改动：法定注册地址 5 项、实际经营办公地址 4 项，值与说明文案逐字对上；
  *   2. **每种性质都有自己的提示词**：占位提示（= 用户 2026-10-08 给的「地址填写」口径）
  *      与缺填报错都指向该性质对应的材料（租赁合同 / 房产证 / 工位协议 / 园区入园协议 / 无偿使用证明），
- *      另外**「需上传材料」清单**逐条对上用户给的口径、两个地址共用同一套；
+ *      另外**「需上传材料」清单**逐条对上用户给的口径（只挂在法定注册地址）；
+ *      **实际经营办公地址 2026-12-21 起企业注册阶段不收场地证明材料**（银行开户上门核查时才需要）→ 清单恒为空；
  *   3. **认不出的性质回落到改造前的通用文案**（逐字一致）——老存档手改或选项没加载出来时，
  *      提示词不能反而比原来更含糊；
  *   4. 两个地址**同一套性质**：同一档填写口径逐字相同，缺填报错各说自己的场景（2026-10-08）。
@@ -218,7 +219,7 @@ ok(
   '两边的性质键完全一致（不会有哪一档在一侧认得、另一侧回落通用文案）',
   REG_ADDRESS_NATURES.every(
     (o) => addressHintOf('work', o.val).placeholder === addressHintOf('reg', o.val).placeholder
-  ) && addressHintOf('work', '租赁用房').materials.length === 3,
+  ) && addressHintOf('work', '租赁用房').materials.length === 0,
   ''
 );
 
@@ -279,10 +280,10 @@ MATERIAL_CASES.forEach(({ val, must, count }) => {
 });
 
 ok(
-  '两个地址共用同一套材料口径：同一档的材料清单逐条相同（3 档全覆盖）',
-  REG_ADDRESS_NATURES.every(
-    (o) => JSON.stringify(regAddressMaterials(o.val)) === JSON.stringify(workAddressMaterials(o.val))
-  ) && regAddressMaterials('租赁用房').length === 3,
+  '★ 2026-12-21：企业注册阶段实际经营办公地址不收场地证明材料 —— work 的材料清单 3 档全为空（银行开户上门核查时才需要）',
+  REG_ADDRESS_NATURES.every((o) => workAddressMaterials(o.val).length === 0) &&
+    addressHintOf('work', '租赁用房').materials.length === 0 &&
+    regAddressMaterials('租赁用房').length === 3,
   `${JSON.stringify(workAddressMaterials('租赁用房'))}`
 );
 ok(
@@ -328,7 +329,7 @@ ok(
   regVals.map((v) => `${v}→${workNatureForCopiedRegNature(v)}`).join('、')
 );
 ok(
-  '复制地址：认不出 / 没选的性质一律 null（那种情况只搬地址与材料，不动已选性质）',
+  '复制地址：认不出 / 没选的性质一律 null（那种情况只搬地址，不动已选性质）',
   workNatureForCopiedRegNature(undefined) === null &&
     workNatureForCopiedRegNature('') === null &&
     workNatureForCopiedRegNature('   ') === null &&

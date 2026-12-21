@@ -80,7 +80,8 @@ paths:
         - `confirm.accurate = true`（信息真实性确认）；
         - 委托书 `authorization.files` 至少 1 份、且 `trusteeName` / `trusteeIdNumber` 都有；
         - 地址没勾「服务商提供」（`regRecommend` / `workRecommend` 为 false）时，
-          `regAddress` / `workAddress` 已填、性质已选、场地证明 `regFiles` / `workFiles` 至少 1 份；
+          `regAddress` / `workAddress` 已填、性质已选；法定注册地址的场地证明 `regFiles` 至少 1 份
+          （实际经营办公地址 2026-12-21 起企业注册阶段不收场地证明材料，银行开户上门核查时才需要）；
         - 股东出资比例 `ratio` 合计 100%；填了出资额时，合计等于 `basic.capital`。
 
         ⚠️ `busUnionId` 是第 1 步生成需求方案时服务端给的**委托单号**（`recordId`）。没有它服务端认不出
@@ -134,10 +135,6 @@ paths:
                         "workAddress": "上海市浦东新区某某路 1 号 101 室",
                         "workRecommend": false,
                         "workAddressNature": "租赁用房",
-                        "workFiles": [{
-                          "id": "f2", "fileUuid": "上传接口给的编号", "fileName": "房产证.png",
-                          "size": 23456, "type": "image/png", "slot": "workAddressProof"
-                        }],
                         "board": "不设董事会",
                         "directors": "",
                         "singleDirector": "由总经理代行职务（不设董事）",
@@ -179,7 +176,9 @@ paths:
                     - `roles[].roles` 取值：法定代表人 / 财务负责人 / 联系人 / 总经理 / 董事 / 监事；
                     - `method`（出资形式）多选：货币 / 实物 / 知识产权 / 土地使用权 / 劳务 / 其他；
                     - 附件行的 `slot`：人员证件 `idFront` / `idBack`、营业执照 `license`、
-                      注册场地 `regAddressProof`、经营场地 `workAddressProof`；委托书与确认页的附件不带 `slot`；
+                      注册场地 `regAddressProof`；委托书与确认页的附件不带 `slot`；
+                      实际经营办公地址 2026-12-21 起**企业注册阶段不收场地证明材料**（银行开户上门核查时才需要），
+                      `workFiles` 已下架 —— 不要再传，老记录里的 `workAddressProof` 只是历史数据；
                     - `confirm.exemption` 只在全体股东都是自然人时可为 true。
                 savaType:
                   type: string
@@ -245,7 +244,7 @@ paths:
                   type: string
                   format: binary
                   description: |
-                    要上传的文件本体（身份证正反面、营业执照、场地证明材料、已签章的委托书扫描件……）。
+                    要上传的文件本体（身份证正反面、营业执照、法定注册场地证明材料、已签章的委托书扫描件……）。
                     字段名必须是 `file`；图片、PDF 都走这一个接口。
       responses:
         '200':
@@ -493,12 +492,9 @@ components:
             - 租赁用房
             - 自有房产
             - 无偿使用证明
-          description: 经营地址性质（与注册地址同一套）
-        workFiles:
-          type: array
-          description: 实际经营场地证明材料（`slot` = `workAddressProof`）
-          items:
-            $ref: '#/components/schemas/FileAttachment'
+          description: |
+            经营地址性质（与注册地址同一套）。实际经营办公地址在企业注册阶段**不收场地证明材料**
+            （银行开户上门核查时才需要）—— 原 `workFiles` 字段已下架（2026-12-21），不要再传。
         board:
           type: string
           enum:
@@ -665,7 +661,7 @@ components:
           description: MIME（如 image/png、application/pdf；判断预览还是给下载链接）
         slot:
           type: string
-          description: 附件位：idFront / idBack / license / regAddressProof / workAddressProof
+          description: 附件位：idFront / idBack / license / regAddressProof（`workAddressProof` 是已下架的老数据）
     UploadedFile:
       type: object
       description: 上传接口的响应

@@ -69,10 +69,14 @@ ok(
   cardDoneOf('panel-02', { names: 'x' }) === true && cardDoneOf('panel-03', { capitalX: 'x' }) === true
 );
 ok(
-  '地址那一档：六个 id 里任意一个报错都不算完成',
-  ['regAddress', 'regAddressNature', 'regFiles', 'workAddress', 'workAddressNature', 'workFiles'].every(
+  '地址那一档：五个 id 里任意一个报错都不算完成',
+  ['regAddress', 'regAddressNature', 'regFiles', 'workAddress', 'workAddressNature'].every(
     (id) => cardDoneOf('panel-05', { [id]: 'x' }) === false
   )
+);
+ok(
+  '★ 2026-12-21：实际经营地址不再收场地证明材料 —— 老校验 id `workFiles` 的报错不影响这张卡片完成',
+  cardDoneOf('panel-05', { workFiles: 'x' }) === true
 );
 ok(
   '★ 整章卡片（股东出资 / 主要人员 / 委托书办理）判据 = **这一章一条错都没有**（与上方黄色提示框同条件）',

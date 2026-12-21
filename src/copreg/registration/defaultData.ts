@@ -54,7 +54,6 @@ export function createBlankForm(): RegistrationFullForm {
       workRecommend: false,
       // 2026-10-08 起两个地址共用同一套性质，默认项也就是「租赁用房」（见 addressNatureHints.ts）
       workAddressNature: '租赁用房',
-      workFiles: [],
       board: '不设董事会',
       directors: '',
       singleDirector: '由总经理代行职务（不设董事）',

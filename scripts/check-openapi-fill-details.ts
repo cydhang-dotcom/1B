@@ -174,9 +174,10 @@ const RETIRED_NATURES = ['集中办公', '园区孵化器', '商业租赁', '自
 ok('地址性质三项：源码还在、文档都列了', ADDRESS_NATURES.every((name) => addressHintsSrc.includes(`'${name}'`) && yaml.includes(name)));
 ok('已下架的地址性质没被文档写回去', RETIRED_NATURES.every((name) => !yaml.includes(name)));
 
-// 附件位：三个选文件的地方各自写死
-const SLOTS = ['idFront', 'idBack', 'license', 'regAddressProof', 'workAddressProof'];
-ok('附件位五项：源码还在、文档都列了', SLOTS.every((slot) => (recordModalSrc + basicInfoSrc).includes(`'${slot}'`) && yaml.includes(slot)));
+// 附件位：三个选文件的地方各自写死（2026-12-21 起实际经营地址不再上传场地证明材料 → workAddressProof 下架）
+const SLOTS = ['idFront', 'idBack', 'license', 'regAddressProof'];
+ok('附件位四项：源码还在、文档都列了', SLOTS.every((slot) => (recordModalSrc + basicInfoSrc).includes(`'${slot}'`) && yaml.includes(slot)));
+ok('已下架的 workAddressProof 不再由界面上传（源码里没有这个 slot）', !basicInfoSrc.includes("'workAddressProof'"));
 ok('说明里点了委托书 / 确认页的附件不带 slot', yaml.includes('委托书与确认页的附件不带 `slot`'));
 
 // 出资形式：RecordModal 的 CONTRIBUTION_METHODS

@@ -6,7 +6,7 @@ YAML，可以直接粘进 Dify 的**自定义工具（Swagger API）**：
 | | |
 |---|---|
 | 接口文件 | [`docs/openapi/copreg-fill-details.yaml`](openapi/copreg-fill-details.yaml) |
-| 契约自检 | `npx tsx scripts/check-openapi-fill-details.ts`（59 项：路径 / 字段名 / 选项表与代码逐条对齐） |
+| 契约自检 | `npx tsx scripts/check-openapi-fill-details.ts`（62 项：路径 / 字段名 / 选项表与代码逐条对齐） |
 | 四件事 | 保存草稿 / 提交申请（**主**）、上传图片 / 附件（**主**）、读经办人、按开户单读回申报表（后两个只读，可不要） |
 | 口径来源 | `src/config/api.ts`、`registration/openInfo.ts`、`utils/fileUpload.ts`、`registration/jingbanren.ts`、`registration/subscribeQuery.ts` |
 
@@ -82,7 +82,9 @@ YAML，可以直接粘进 Dify 的**自定义工具（Swagger API）**：
 里对应附件行的 `fileUuid`。
 
 附件行的 `slot`（附件位）取值：人员证件 `idFront` / `idBack`、营业执照 `license`、
-注册场地 `regAddressProof`、经营场地 `workAddressProof`；委托书与确认页的附件不带 `slot`。
+注册场地 `regAddressProof`；委托书与确认页的附件不带 `slot`。
+**实际经营办公地址 2026-12-21 起企业注册阶段不收场地证明材料**（银行开户上门核查时才需要）——
+`workFiles` / `workAddressProof` 已下架，不要再传；老记录里可能还留着。
 
 > ⚠️ **Dify 里这个参数是「文件」类型**：`format: binary` 会被 Dify 认成 FILE 参数，值只能是
 > 用户上传的文件（或上游节点产出的文件），**LLM 自己变不出一个文件**。所以典型编排是：

@@ -120,6 +120,7 @@ const FileRow: React.FC<{ files: FileAttachment[]; onPreview: (file: FileAttachm
 /**
  * 「05 确认提交」那一章没覆盖、但确实在 `var2` 里的两项：地址性质与场地证明附件。
  * 客户在 01 基本信息里选 / 传的，服务人员办工商申报时要看，所以单独补一块。
+ * 实际经营地址的场地证明材料 2026-12-21 起企业注册阶段不再收集 —— 只有老记录里传过的才显示。
  * （`var2` 里的 `setup` 与 `confirm.beneficiary` 在客户页面从来没有渲染位，就不在这里凭空展开。）
  */
 const AddressProofCard: React.FC<{ form: RegistrationFullForm; onPreview: (file: FileAttachment) => void }> = ({
@@ -141,9 +142,12 @@ const AddressProofCard: React.FC<{ form: RegistrationFullForm; onPreview: (file:
       <div className="pt-3 border-t border-slate-100">
         <dt className="text-slate-400 font-medium">实际经营地址性质：</dt>
         <dd className="text-slate-800 font-semibold mt-0.5">{form.basic.workAddressNature || '—'}</dd>
-        <div className="mt-1">
-          <FileRow files={form.basic.workFiles || []} onPreview={onPreview} />
-        </div>
+        {/* 老记录里传过才显示；新提交已经没有这一项了 */}
+        {form.basic.workFiles && form.basic.workFiles.length > 0 && (
+          <div className="mt-1">
+            <FileRow files={form.basic.workFiles} onPreview={onPreview} />
+          </div>
+        )}
       </div>
     </dl>
   </div>

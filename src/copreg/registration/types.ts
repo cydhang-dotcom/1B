@@ -19,6 +19,7 @@ export interface FileAttachment {
   size: number;
   /** MIME（本地读到的，判断图片 / PDF 用） */
   type: string;
+  /** `workAddressProof` 只可能出现在老存档里：2026-12-21 起企业注册不再收实际办公场地证明材料 */
   slot?: 'idFront' | 'idBack' | 'license' | 'regAddressProof' | 'workAddressProof' | string;
 }
 
@@ -66,6 +67,11 @@ export interface BasicInfoData {
   workAddress: string;
   workRecommend: boolean;
   workAddressNature?: string;
+  /**
+   * 老字段：2026-12-21 起企业注册阶段不再收集实际办公场地证明材料（银行开户上门核查时才需要），
+   * 新表单不会再写入；留着是让老草稿 / 已提交记录还能在服务人员查看页看到当时传过的附件。
+   * @deprecated
+   */
   workFiles?: FileAttachment[];
   // 董事与监事设置
   board: string;

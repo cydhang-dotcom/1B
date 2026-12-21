@@ -290,9 +290,7 @@ export const RegistrationDetailsStep: React.FC<RegistrationDetailsStepProps> = (
       if (!b.workAddressNature) {
         add(0, 'workAddressNature', '未勾选由服务商提供时，需选择实际经营办公地址性质');
       }
-      if (!b.workFiles || b.workFiles.length === 0) {
-        add(0, 'workFiles', '未勾选由服务商提供时，需上传实际经营办公场地证明材料');
-      }
+      // 企业注册阶段不要求实际办公场地证明材料（银行开户上门核查时才需要），这里不再拦提交。
     }
 
     if (b.board === '设董事会') {

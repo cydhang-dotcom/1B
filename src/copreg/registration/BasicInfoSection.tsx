@@ -5,7 +5,7 @@
 
 import React, { useEffect, useRef } from 'react';
 import { BasicInfoData, FileAttachment } from './types';
-import { formatSize, uid } from './defaultData';
+import { formatSize } from './defaultData';
 import { useAttachmentUpload } from './useAttachmentUpload';
 import {
   DEFAULT_REG_ADDRESS_NATURE,
@@ -59,7 +59,6 @@ export const BasicInfoSection: React.FC<BasicInfoSectionProps> = ({
   onToast,
 }) => {
   const regFileInputRef = useRef<HTMLInputElement | null>(null);
-  const workFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const update = (partial: Partial<BasicInfoData>) => {
     onChange({ ...data, ...partial });
@@ -73,11 +72,10 @@ export const BasicInfoSection: React.FC<BasicInfoSectionProps> = ({
   const basicPanelDone = (panel: string): boolean =>
     cardDoneOf(`panel-${panel}` as RegistrationCardId, errors);
 
-  /** 两个地址当前的提示口径（占位 / 缺填报错 / 需上传材料 / 要不要红字强调），按所选性质取 */
+  /** 两个地址当前的提示口径（占位 / 缺填报错 / 要不要红字强调），按所选性质取 */
   const regHint = addressHintOf('reg', data.regAddressNature);
   const workHint = addressHintOf('work', data.workAddressNature);
   const regMaterials = regHint.materials;
-  const workMaterials = workHint.materials;
 
   // 默认选择不设董事会、不设董事（由总经理代行职权）
   const currentBoard = data.board || '不设董事会';
@@ -122,29 +120,20 @@ export const BasicInfoSection: React.FC<BasicInfoSectionProps> = ({
    * 选完文件直接上传（`useAttachmentUpload`）：拿到 fileUuid 才往表单里加行。
    * 失败只 toast 原因、不加行 —— 一行没有 fileUuid 的附件既显示不出图，也提交不上去。
    */
-  const handleFileUpload = async (files: FileList | null, target: 'reg' | 'work') => {
+  const handleFileUpload = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
-    const slot = target === 'reg' ? 'regAddressProof' : 'workAddressProof';
     try {
-      const uploaded = await upload(files, slot);
+      const uploaded = await upload(files, 'regAddressProof');
       if (uploaded.length === 0) return;
-      if (target === 'reg') {
-        update({ regFiles: [...(data.regFiles || []), ...uploaded] });
-      } else {
-        update({ workFiles: [...(data.workFiles || []), ...uploaded] });
-      }
+      update({ regFiles: [...(data.regFiles || []), ...uploaded] });
       if (onToast) onToast(`已上传 ${uploaded.length} 份场地证明材料`);
     } catch (error) {
       if (onToast) onToast(error instanceof Error ? error.message : '附件上传失败，请稍后重试');
     }
   };
 
-  const handleRemoveFile = (fileId: string, target: 'reg' | 'work') => {
-    if (target === 'reg') {
-      update({ regFiles: (data.regFiles || []).filter((f) => f.id !== fileId) });
-    } else {
-      update({ workFiles: (data.workFiles || []).filter((f) => f.id !== fileId) });
-    }
+  const handleRemoveFile = (fileId: string) => {
+    update({ regFiles: (data.regFiles || []).filter((f) => f.id !== fileId) });
     if (onToast) onToast('已移除附件');
   };
 
@@ -458,7 +447,7 @@ export const BasicInfoSection: React.FC<BasicInfoSectionProps> = ({
               <span className="text-rose-500 font-bold">*</span>
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              两类地址均可由服务商提供合规托管方案；若未勾选服务商提供，需选择地址性质并上传场地证明材料。
+              两类地址均可由服务商提供合规托管方案；若未勾选服务商提供，需填写地址并选择地址性质；法定注册地址还需上传场地证明材料。
             </p>
           </div>
           <span className="text-xs font-bold text-[#2AA894] bg-[#E6F7F2] px-2.5 py-0.5 rounded-full shrink-0">
@@ -594,7 +583,7 @@ export const BasicInfoSection: React.FC<BasicInfoSectionProps> = ({
                     disabled={isUploading}
                     accept=".jpg,.jpeg,.png,.pdf,.doc,.docx"
                     className="hidden"
-                    onChange={(e) => handleFileUpload(e.target.files, 'reg')}
+                    onChange={(e) => handleFileUpload(e.target.files)}
                   />
                   <div
                     onClick={() => {
@@ -642,7 +631,7 @@ export const BasicInfoSection: React.FC<BasicInfoSectionProps> = ({
                             )}
                             <button
                               type="button"
-                              onClick={() => handleRemoveFile(f.id, 'reg')}
+                              onClick={() => handleRemoveFile(f.id)}
                               className="p-1 text-slate-400 hover:text-rose-500 hover:bg-rose-50 rounded transition-colors"
                               title="移除此文件"
                             >
@@ -688,10 +677,10 @@ export const BasicInfoSection: React.FC<BasicInfoSectionProps> = ({
                 <div className="space-y-1">
                   <div className="font-bold text-slate-800 flex items-center gap-1.5">
                     <span>已选择由服务商提供实际经营办公地址</span>
-                    <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-medium">免自行提供场地证明</span>
+                    <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-medium">免自行提供场地</span>
                   </div>
                   <p className="text-slate-600 leading-relaxed">
-                    由服务商配套提供同套商务托管场地或园区共享办公位方案，免去自行租赁和上传场地证明流程。
+                    由服务商配套提供同套商务托管场地或园区共享办公位方案，免去自行租赁场地的流程。
                   </p>
                 </div>
               </div>
@@ -707,26 +696,13 @@ export const BasicInfoSection: React.FC<BasicInfoSectionProps> = ({
                       <button
                         type="button"
                         onClick={() => {
-                          // 两个地址现在是**同一套性质**：性质直接跟着切过去（认不出就只搬地址与材料）
+                          // 两个地址现在是**同一套性质**：性质直接跟着切过去（认不出就只搬地址）
                           const workNature = workNatureForCopiedRegNature(data.regAddressNature);
-                          // 场地证明材料一起搬：**保留 fileUuid**（服务端已经收过这份文件，不必重传），
-                          // 只换本地行 id，免得两份清单共用同一个 id
-                          const copiedFiles: FileAttachment[] = (data.regFiles || []).map((file) => ({
-                            ...file,
-                            id: uid(),
-                          }));
                           update({
                             workAddress: data.regAddress,
                             ...(workNature ? { workAddressNature: workNature } : {}),
-                            ...(copiedFiles.length > 0 ? { workFiles: copiedFiles } : {}),
                           });
-                          if (onToast) {
-                            onToast(
-                              copiedFiles.length > 0
-                                ? '已复制法定注册地址，并同步地址性质与场地证明材料'
-                                : '已复制法定注册地址并同步地址性质'
-                            );
-                          }
+                          if (onToast) onToast('已复制法定注册地址并同步地址性质');
                         }}
                         className="text-[11px] text-[#2AA894] hover:underline cursor-pointer flex items-center gap-1 font-medium"
                       >
@@ -782,107 +758,10 @@ export const BasicInfoSection: React.FC<BasicInfoSectionProps> = ({
                   )}
                 </div>
 
-                {/* 证明材料上传 */}
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-xs font-semibold text-slate-700 flex items-center gap-1">
-                      <span>实际办公场地证明材料</span>
-                      <span className="text-rose-500">*</span>
-                      {workMaterials.length === 0 && (
-                        <span className="text-[11px] text-slate-400 font-normal">（如租赁合同、物业入驻证明或场地使用协议）</span>
-                      )}
-                    </label>
-                  </div>
-
-                  {/* 需上传材料：按所选地址性质给出（居家办公申报这一档没有口径，不显示这块） */}
-                  {workMaterials.length > 0 && (
-                    <div className="mb-2.5 rounded-xl border border-slate-200/80 bg-slate-50/70 px-3 py-2.5">
-                      <p className="text-[11px] font-bold text-slate-700 mb-1">
-                        需上传材料（{data.workAddressNature || DEFAULT_WORK_ADDRESS_NATURE}）
-                      </p>
-                      <ul className="space-y-0.5">
-                        {workMaterials.map((item) => (
-                          <li key={item} className="text-[11px] text-slate-600 leading-relaxed flex gap-1.5">
-                            <span className="text-[#2AA894] shrink-0">•</span>
-                            <span>{item}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  {/* Upload Box */}
-                  <input
-                    ref={workFileInputRef}
-                    type="file"
-                    multiple
-                    disabled={isUploading}
-                    accept=".jpg,.jpeg,.png,.pdf,.doc,.docx"
-                    className="hidden"
-                    onChange={(e) => handleFileUpload(e.target.files, 'work')}
-                  />
-                  <div
-                    onClick={() => {
-                      if (isUploading) return;
-                      workFileInputRef.current?.click();
-                    }}
-                    className="border-2 border-dashed border-slate-200 hover:border-[#36B39E] rounded-xl p-4 text-center bg-white hover:bg-emerald-50/20 transition-all cursor-pointer group"
-                  >
-                    <UploadCloud className="w-6 h-6 text-slate-400 group-hover:text-[#2AA894] mx-auto mb-1 transition-colors" />
-                    <p className="text-xs font-medium text-slate-700">
-                      点击或将实际办公场地证明拖拽至此处上传
-                    </p>
-                    <p className="text-[11px] text-slate-400 mt-0.5">
-                      支持 JPG、PNG、PDF 格式，单个文件不超过 20MB
-                    </p>
-                  </div>
-
-                  {/* Uploaded Files List */}
-                  {data.workFiles && data.workFiles.length > 0 && (
-                    <div className="mt-2.5 space-y-1.5">
-                      {data.workFiles.map((f) => (
-                        <div
-                          key={f.id}
-                          className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-white border border-slate-200 text-xs shadow-2xs"
-                        >
-                          <div className="flex items-center gap-2 min-w-0">
-                            <FileText className="w-4 h-4 text-[#2AA894] shrink-0" />
-                            <span className="text-slate-800 font-medium truncate max-w-[240px] sm:max-w-md">
-                              {f.fileName}
-                            </span>
-                            <span className="text-[10px] text-slate-400 shrink-0">
-                              ({formatSize(f.size)})
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1 shrink-0">
-                            {onPreviewFile && (
-                              <button
-                                type="button"
-                                onClick={() => onPreviewFile(f)}
-                                className="p-1 text-slate-500 hover:text-[#2AA894] hover:bg-emerald-50 rounded transition-colors"
-                                title="预览文件"
-                              >
-                                <Eye className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveFile(f.id, 'work')}
-                              className="p-1 text-slate-400 hover:text-rose-500 hover:bg-rose-50 rounded transition-colors"
-                              title="移除此文件"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {errors.workFiles && (
-                    <p className="text-xs text-rose-500 font-medium mt-1">{errors.workFiles}</p>
-                  )}
-                </div>
+                {/* 2026-12-21：企业注册阶段不要求实际经营办公地址的场地证明材料（银行开户上门核查时才需要） */}
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  企业注册阶段无需上传实际办公场地证明材料；银行开户上门核查时才需要提供实际办公地址材料。
+                </p>
               </div>
             )}
           </div>

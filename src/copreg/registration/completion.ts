@@ -58,7 +58,7 @@ export const PANEL_ERROR_IDS: Record<PanelCardId, string[]> = {
   'panel-02': [NAMES_GROUP],
   'panel-03': ['capital'],
   'panel-04': ['scope'],
-  'panel-05': ['regAddress', 'regAddressNature', 'regFiles', 'workAddress', 'workAddressNature', 'workFiles'],
+  'panel-05': ['regAddress', 'regAddressNature', 'regFiles', 'workAddress', 'workAddressNature'],
   'panel-06': ['board', 'directors', 'singleDirector'],
   'panel-07': ['singleSupervisor', 'unanimous'],
 };

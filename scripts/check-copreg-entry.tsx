@@ -35,6 +35,7 @@ import { createBlankForm } from '../src/copreg/registration/defaultData';
 import {
   regAddressPlaceholder,
   workAddressPlaceholder,
+  workAddressMissingError,
 } from '../src/copreg/registration/addressNatureHints';
 
 const store = new Map<string, string>();
@@ -589,12 +590,14 @@ check('没有存档时 #payment → 第 1 步', hashNoDraft.step1, `step1=${hash
   const freeUse = renderWithNatures('自有房产', '无偿使用证明');
   check(
     // 两个地址的「填写口径」是同一套，所以不能拿另一档的占位做「不该出现」的反证（自有房产那句
-    // 两边都会出现）—— 这里改用**各自性质专属的东西**：需上传材料那块的小标题 + 无偿使用证明的报错原文
+    // 两边都会出现）—— 这里改用**各自性质专属的东西**：注册地址那边的场地证明材料条目 +
+    // 实际经营地址缺填时按无偿使用证明给的报错原文
     '第 5 步：换成自有房产 / 无偿使用证明后提示词跟着换（不是写死一句话）',
     // 注意：SSR 会在相邻文本节点之间插 `<!-- -->`，所以带插值的「需上传材料（XX）」不好整串匹配，
-    // 这里直接拿两档**专属的材料条目**当证据（纯字符串，不插值）
+    // 这里直接拿注册地址的材料条目当证据（纯字符串，不插值）。
+    // 2026-12-21 起实际经营地址不收场地证明材料，不能再拿 work 的材料条目当证据，改拿它的缺填报错。
     freeUse.includes('房产证复印件（需产权人签字或盖章）') &&
-      freeUse.includes('关联方出具的《无偿使用证明》（需盖章/签字）') &&
+      freeUse.includes(workAddressMissingError('无偿使用证明')) &&
       freeUse.includes(regAddressPlaceholder('自有房产')) &&
       // 无偿使用证明那一档的占位是它专属的短句
       freeUse.includes(workAddressPlaceholder('无偿使用证明')),
