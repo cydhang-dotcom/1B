@@ -7,7 +7,7 @@
  * 「分享人 uuid」的**纯逻辑**：参数叫什么、怎么从查询串里读、怎么往地址上拼。
  *
  * 为什么单独一个文件：参数名与拼法必须只有一份，而现在有三类地方在用 ——
- *   1. 落地页的推广入口（`components/Hero|Navbar|CTA` 把当前页的分享人透给 CAA 站）；
+ *   1. 落地页的推广入口（`components/Hero|Navbar|CTA` 把当前页的分享人透给 biz 站的 copreg 向导）；
  *   2. copreg 的步骤路由（支付成功页开填报页的深链要带上它，见 stepRoute.ts 的 fillDetailsOpenUrl）；
  *   3. copreg 的 App（地址栏重建时要把分享人留下，只抹深链意图参数 open）。
  * 谁要是各写各的 `shareUserUUID` / `share_user_uuid`，就是一条静默失效的链路。

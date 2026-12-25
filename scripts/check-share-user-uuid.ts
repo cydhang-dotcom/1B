@@ -119,6 +119,25 @@ const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), 'ut
   ok('hook 走纯逻辑读（参数名只留一份）', /readShareUserUuid\(/.test(hookSource));
   const hookDup = /new URLSearchParams\(window\.location\.search\)/.test(hookSource);
   ok('hook 里不再自己写一份 URLSearchParams 读法', hookDup === false);
+
+  /* ---- ④ 落地页「AI 注册向导」的跳转目标：biz 站 copreg.html，且带分享人 ---- */
+
+  const landings = ['Hero', 'Navbar', 'CTA'].map((name) => read(`src/components/${name}.tsx`));
+  const wizardUses = landings.reduce(
+    (n, source) => n + (source.match(/appendShareUserUuid\(COPREG_WIZARD_URL,\s*uuid\)/g) ?? []).length,
+    0,
+  );
+  ok('★ 落地页四个「AI 注册向导」入口都拼同一个目标地址常量', wizardUses === 4, `实际 ${wizardUses} 处`);
+  ok(
+    '★ 目标就是 biz 站 copreg.html（不再指向 www 的 /CAA）',
+    /COPREG_WIZARD_URL = 'https:\/\/biz\.ibanbu\.com\/copreg\.html'/.test(hookSource) &&
+      landings.every((source) => !/www\.ibanbu\.com\/CAA|['"`]\/CAA/.test(source)),
+  );
+  ok(
+    '★ 分享人照样拼上去（入口地址带 ?shareUserUuid=）',
+    appendShareUserUuid('https://biz.ibanbu.com/copreg.html', 'U1') ===
+      'https://biz.ibanbu.com/copreg.html?shareUserUuid=U1',
+  );
 }
 
 console.log(`\n${passed} 项通过，${failed} 项失败`);
