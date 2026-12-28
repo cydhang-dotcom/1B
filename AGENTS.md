@@ -41,6 +41,9 @@ git -C /Users/yjj/github-repo/copreg pull --ff-only
 | `src/App.tsx`（六步状态机、全流程串起来） | `src/copreg/App.tsx` |
 | `src/components/SurveyStep.tsx`（第 1 步 + 短信弹框 + AI 推演弹框都在里面） | `src/copreg/components/SurveyStep.tsx` + `PhoneVerifyModal.tsx` + `PlanGeneratingModal.tsx`（本项目拆成了三个文件） |
 | `src/data/mockData.ts`（**价目表**：三档套餐明细、自选增值服务、行业模板） | 报价 → `src/copreg/components/proposalQuote.ts`；方案拼装 → `src/copreg/plan.ts`；行业模板 → `plan.ts` |
+| `src/components/CustodyInfoStep.tsx`（托管线第 1 步 · 信息登记） | `src/copreg/components/CustodyInfoStep.tsx`（逐字移植，见 `docs/copreg-custody.md`） |
+| `src/components/CustodyProposalStep.tsx`（托管线第 2 步 · 托管方案） | `src/copreg/components/CustodyProposalStep.tsx`（逐字移植） |
+| `src/data/mockData.ts` 托管段（三档方案 / 自选服务） | `src/copreg/custodyPlan.ts`（本项目另加了 custody_draft 存档读写） |
 | `src/components/ProposalStep.tsx`（方案页、套餐卡片） | `src/copreg/components/ProposalStep.tsx` |
 | `src/components/AgreementAndPaymentStep.tsx` | `src/copreg/components/AgreementAndPaymentStep.tsx` |
 | `src/components/ServiceGroupStep.tsx` | `src/copreg/components/ServiceGroupStep.tsx` |
@@ -63,6 +66,7 @@ git -C /Users/yjj/github-repo/copreg pull --ff-only
 - **支付成功页的「申报资料填报」开新标签页 + 步骤登记上限**（`AgreementAndPaymentStep.tsx` / `stepRoute.ts`）：目标地址带 `?open=fill-details` 显式意图（付过款才认、用过就抹），因为新标签页只看本地证据、不认 hash；`fill_details` / `progress` 都是**会话级浏览位置、不落盘**（`MAX_PERSISTED_STEP = 'payment'`），第 5 步只能从支付成功页进、刷新回到支付页 —— 设计稿是同页跳转且可任意停留。
 - **服务人员只读查看页 `copreg-view.html`**（本项目独有，设计稿没有）：按开户单编号 `scbUuid` 调 `GET {DOC_HOST}/xcx/yqt-co/subscribe/{scbUuid}[?code=]`（地址与凭据口径照 www 站 `static/js/page-display.js`），从响应的 `openAccApply.var2` 取客户提交的申报表，只读渲染「05 确认提交」那一章。**不碰 localStorage、不参与步骤路由**；查询码一次性，所以读请求走单次闸门（`registration/onceGate.ts`）且读到的内容存进 **sessionStorage 会话内快照**（`registration/snapshotStore.ts`）供刷新用。见 `docs/copreg-service-view.md`。
 - **校验脚本**：`scripts/check-*.ts`、`.mcp-work/verify-*.mjs` 全是本项目独有（设计稿没有测试）。
+- **企业托管线**（2026-12 新增，按设计稿对齐）：与注册线并行的第二条业务线（`serviceType: 'custody'`），入口在顶栏右侧独立按钮「新增企业」→ 类型选择弹窗选「企业托管」（2026-12-25 用户要求与设计稿一致；早先「下拉底部第二个按钮、不做弹窗」的偏离方案已撤）；无后端，登记信息与方案落 `custody_draft` 存档，支付与签约按设计稿口径是前端模拟。详见 `docs/copreg-custody.md`。
 - 价目表已按设计稿对齐（2026-09-29，见 `git-change.md`）。
 
 ## 2. 常用命令

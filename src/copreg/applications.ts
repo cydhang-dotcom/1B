@@ -11,6 +11,7 @@
  *   `1b_copreg_app:{id}:plan_form`         该主体「填写的」
  *   `1b_copreg_app:{id}:plan_report`       该主体「返回的」诊断结果
  *   `1b_copreg_app:{id}:plan_record`       该主体的委托单凭据
+ *   `1b_copreg_app:{id}:custody_draft`     该主体的托管登记存档（仅托管线，读写在 custodyPlan.ts）
  *   `banbu-registration-{id}`              该主体的申报资料表
  *
  * 业务规则（产品确认过）：
@@ -29,7 +30,7 @@
  */
 
 import { progressRouteOf, STEP_ORDER } from './stepRoute';
-import type { ProcessStep } from './types';
+import type { ProcessStep, EnterpriseServiceType } from './types';
 
 /* ------------------------------------------------------------------ 常量 */
 
@@ -42,7 +43,7 @@ export const MAX_APPLICATIONS = 5;
 /**
  * 多主体申请**是否对外开放**（2026-09 重新打开）。
  *
- * `true`：顶栏渲染主体切换与「新增企业注册」，App 允许新增；最多 5 个主体。
+ * `true`：顶栏渲染主体切换与「新增企业」（类型选择弹窗），App 允许新增；最多 5 个主体。
  * 曾经按产品要求屏蔽过一段时间（当时只允许一个主体，顶栏不给入口、App 也拒绝新增），
  * 现在恢复。真机自检 `.mcp-work/verify-multi-app.mjs` 按这个开关自动选模式：
  * 关掉时会退化成「确实没有入口、仍是单主体可用」那几条断言。
@@ -80,6 +81,11 @@ export interface ApplicationOrderSummary {
 
 export interface ApplicationRecord {
   id: string;
+  /**
+   * 服务线：'registration' 企业设立（注册线，缺省）/ 'custody' 企业托管（托管线）。
+   * 老存档没有这个字段，解析时回落 'registration' —— 注册线行为一律不变。
+   */
+  serviceType?: EnterpriseServiceType;
   /** 展示名，可在顶栏改；默认由诊断 / 申报表 / 企业描述派生 */
   name: string;
   /** ISO 时间串，排序与展示用 */
@@ -90,6 +96,13 @@ export interface ApplicationRecord {
   order: ApplicationOrderSummary;
   /** 该主体的申报资料是否已提交（第 5 步那份存档里的 status） */
   isDetailsSubmitted: boolean;
+  /**
+   * 托管协议是否已签署（仅托管线；注册线恒为 false）。
+   * 顶栏徽标「已签约 · 托管中」与支付页的签约状态都读它。
+   */
+  isAgreementSigned?: boolean;
+  /** 签署协议的时间串（仅托管线；设计稿口径 toLocaleString('zh-CN')） */
+  agreementSignedAt?: string;
 }
 
 export interface ApplicationsState {
@@ -145,6 +158,7 @@ export const parseApplication = (value: unknown, now: number): ApplicationRecord
 
   return {
     id,
+    serviceType: value.serviceType === 'custody' ? 'custody' : 'registration',
     name: textOf(value.name),
     createdAt,
     updatedAt: textOf(value.updatedAt) || createdAt,
@@ -153,6 +167,8 @@ export const parseApplication = (value: unknown, now: number): ApplicationRecord
     unlockedSteps: unlocked.length > 0 ? unlocked : STEP_ORDER.slice(0, STEP_ORDER.indexOf(currentStep) + 1),
     order: orderOf(value.order),
     isDetailsSubmitted: value.isDetailsSubmitted === true,
+    isAgreementSigned: value.isAgreementSigned === true ? true : undefined,
+    agreementSignedAt: textOf(value.agreementSignedAt) || undefined,
   };
 };
 
@@ -216,6 +232,9 @@ export const newApplicationId = (now: number): string =>
 
 export const defaultApplicationName = (index: number): string => `企业设立申请（主体 ${index + 1}）`;
 
+/** 托管主体的默认展示名（设计稿口径：「企业托管（主体 N）」） */
+export const defaultCustodyApplicationName = (index: number): string => `企业托管（主体 ${index + 1}）`;
+
 /** 展示名派生：申报表里的名称 > 诊断给的企业名称 > 截断的企业描述 > 兜底 */
 export interface ApplicationNameSource {
   /** 申报表 `basic.names[0]` */
@@ -236,18 +255,27 @@ export const deriveApplicationName = (source: ApplicationNameSource, index: numb
   return defaultApplicationName(index);
 };
 
-/** 空白主体：问卷、方案、委托单都还没有，落在第 1 步 */
-export const createApplication = (now: number, index: number, name?: string): ApplicationRecord => {
+/** 空白主体：问卷、方案、委托单都还没有，落在第 1 步。serviceType 缺省 'registration'（注册线） */
+export const createApplication = (
+  now: number,
+  index: number,
+  name?: string,
+  serviceType: EnterpriseServiceType = 'registration'
+): ApplicationRecord => {
   const iso = new Date(now).toISOString();
   return {
     id: newApplicationId(now),
-    name: textOf(name) || defaultApplicationName(index),
+    serviceType,
+    name:
+      textOf(name) ||
+      (serviceType === 'custody' ? defaultCustodyApplicationName(index) : defaultApplicationName(index)),
     createdAt: iso,
     updatedAt: iso,
     currentStep: 'survey',
     unlockedSteps: ['survey'],
     order: { status: 'pending', orderNo: '', paidAt: '', contactPhone: '', amount: 0, tierName: '' },
     isDetailsSubmitted: false,
+    isAgreementSigned: false,
   };
 };
 
@@ -258,11 +286,16 @@ export type CreateApplicationResult =
 /** 新增主体：到 5 个就拒（UI 据此把「新增」置灰并说明） */
 export const addApplication = (
   state: ApplicationsState,
-  options: { name?: string; now?: number } = {}
+  options: { name?: string; now?: number; serviceType?: EnterpriseServiceType } = {}
 ): CreateApplicationResult => {
   if (state.applications.length >= MAX_APPLICATIONS) return { ok: false, reason: 'limit' };
   const now = options.now ?? Date.now();
-  const created = createApplication(now, state.applications.length, options.name);
+  const created = createApplication(
+    now,
+    state.applications.length,
+    options.name,
+    options.serviceType ?? 'registration'
+  );
   return {
     ok: true,
     state: { applications: [...state.applications, created], activeAppId: created.id },

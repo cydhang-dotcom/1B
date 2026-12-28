@@ -64,15 +64,18 @@ export const ProposalStep: React.FC<ProposalStepProps> = ({
   locked = false,
   onUpdatePlan
 }) => {
-  // Service tiers: 'bundle_small' (default) | 'bundle_general' | 'standard'
-  const initialTier: ServiceTierType =
+  // Service tiers for company registration: 'bundle_small' (default) | 'bundle_general' | 'standard'
+  // ServiceTierType 已随托管线扩成六档（2026-12）；注册线方案页仍只认注册三档，按设计稿在组件内收窄
+  type RegistrationTierType = 'standard' | 'bundle_small' | 'bundle_general';
+
+  const initialTier: RegistrationTierType =
     plan.selectedTier === 'standard'
       ? 'standard'
       : plan.selectedTier === 'bundle_general'
       ? 'bundle_general'
       : 'bundle_small';
 
-  const [selectedTier, setSelectedTier] = useState<ServiceTierType>(initialTier);
+  const [selectedTier, setSelectedTier] = useState<RegistrationTierType>(initialTier);
   const [selectedAddons, setSelectedAddons] = useState<string[]>(() => {
     // 企业注册服务：默认不勾选自选服务；全年无忧套餐已全部内置必选和默认服务
     if (initialTier === 'standard') {
@@ -137,7 +140,7 @@ export const ProposalStep: React.FC<ProposalStepProps> = ({
   };
 
   // Handler to switch tier
-  const handleTierSelect = (tier: ServiceTierType) => {
+  const handleTierSelect = (tier: RegistrationTierType) => {
     if (locked) return; // 已支付：套餐锁定（按钮也置灰了，这里再兜一层）
     setSelectedTier(tier);
     // 企业注册服务：保留有效自选项；全年无忧套餐：已全部内置必选/默认服务，无需外挂自选项

@@ -4,6 +4,77 @@
 
 ## [开发中]
 
+### 新增「企业托管线后端接口规格（推荐改法）」文档
+- 用户口径（2026-12-28）：「把推荐需要怎么改的接口, 整理出接口文档来」
+- 新增 `docs/copreg-custody-api-spec.md`：把复用分析（docs/copreg-custody-api.md）的推荐改法落成后端实现规格 —— 调用时序总览 + 逐接口规格（托管建单新增 / open-info 加 serviceType / wx-pay 下单加 serviceType / 查单回显 / 签约新增 / 查看响应加字段 / 短信场景号可选），字段表带【新增】标记与前端来源、var2 托管信封定义（custodyInfo 13 字段枚举照 types.ts）、兼容回滚、待后端确认 7 条
+- docs/copreg-custody-api.md §4 加指向规格文档的一行
+- 回归：纯文档，无代码改动
+
+### 托管线第 1 步生成加手机号验证闸门（复用注册线逻辑）
+- 用户口径（2026-12-28）：「生成托管方案与报价时需要手机号和短信验证码验证弹框, 把已有的逻辑弄过来, 本地有手机的话就不需要弹框之前是不是这个逻辑?」
+- 确认之前的逻辑：注册线判据不是「本地有手机」而是「本地有委托单号」—— SurveyStep.tsx:275 `modifyRecordId !== ''` 走改方案路径不弹框、:281 第一次弹 PhoneVerifyModal；手机号只预填弹框（suggestedContactPhone），弹框自身只校验格式（PhoneVerifyModal.tsx:11），比对在业务接口服务端
+- 托管线映射：没有后端单号，等价本地标记 = 主体已有电话（order.contactPhone，第一次验证生成时写入）—— 有电话直接生成、没电话弹框；App.tsx 新增 handleCustodyInfoSubmitGate + showCustodyPhoneModal + PhoneVerifyModal 渲染（预填与按钮文案复用注册线口径，submitLabel「验证并生成托管方案」）
+- 调整 `src/copreg/App.tsx`：handleCustodyInfoSubmit 收可选 verifiedPhone —— 订单电话取验证过的手机号（注册线同口径），改方案路径沿用单上已有电话不被表单联系电话覆盖（否则未验证的表单电话会冒充「已验证」）；CustodyInfoStep onSubmit 改接闸门
+- 注明：验证凭据目前只过前端闸门（服务端比对等后端 phoneNumber 信封，docs/copreg-custody-api.md §3.6）；发短信仍走现有场景号
+- 文档：docs/copreg-custody.md §1 补闸门说明；docs/copreg-custody-api.md §3.6 现状更新
+- 回归：`npx tsc --noEmit`；真机 verify 未跑（等发版前或用户开口再整套跑）
+
+### 新增「企业托管线后端接口需求与复用分析」文档
+- 用户口径（2026-12-28）：「企业托管新流程需要哪些后端接口? 整理一下, 看看能不能复用之前的接口或多加几个参数什么的」
+- 新增 `docs/copreg-custody-api.md`：把托管线三步（登记 / 方案 / 支付+签约）与服务侧查看逐项对照注册线现有 10 个后端接口，给出「复用 + 加参数 / 新增」结论、最小改动清单与待确认问题
+- 结论：支付下单 / 查单、短信、腾讯验证码、`open-info` 落库信封（var2 自由 JSON）、subscribe 查看都可复用加参数；硬缺口只有托管建单（注册线单号由诊断接口顺带返回、托管没有诊断），签约注册线无对应需新增；方案与报价不需要接口（前端现算 + 服务端按单号复核价）
+- 回归：纯文档，无代码改动
+
+### 修复 #payment 托管 hero 顾问行「作废此服务」按钮文字换行
+- 用户反馈（2026-12-25）：「#payment 托管服务的顶部作废服务按钮, 文字换行了, 调试一下看看」
+- 根因：`src/copreg/components/AgreementAndPaymentStep.tsx` hero 顾问行的作废按钮 className 漏了 `shrink-0`；这一行占满时 flex 按比例压缩可收缩项（「微信扫码咨询」早已单独补过 shrink-0 所以没事），设计稿是把两按钮同包在带 shrink-0 的 wrapper（设计稿 :914），本地省 wrapper 时漏补
+- 修复：作废按钮 className 补 `shrink-0 self-start sm:self-auto`（= 设计稿 wrapper 上的三个类），:1022 适配注释同步展开
+- 验证：无头 Chrome 实测 —— 全宽 1524px 也复现换行（按钮被压到 98px、span 58×32 两行）；修复后全宽与 760px 窄窗均单行（按钮 100×30、span 60×16），窄窗下左侧顾问文案块让位收缩（548→397），符合预期
+- 回归：纯 className 改动，tsc / check:entry 未重跑；真机 verify 未跑
+
+### 调整顶栏「新增企业」入口对齐设计稿（独立按钮 + 类型选择弹窗）
+- 用户口径（2026-12-25）：「右上角的按钮和设计稿一样新增企业为单独的一个按钮, 并弹框和设计稿一致」
+- 调整 `src/copreg/components/TopNavbar.tsx`：撤掉下拉底部两个虚线按钮（「新增企业注册」/「新增企业托管」，
+  即上一条记录里的有意偏离），改成右侧独立按钮「新增企业」（id=btn-add-enterprise-top）+ 类型选择弹窗
+  （设计稿逐字：「选择新增企业服务类型」+「新注册企业 / 企业托管」两张卡片，
+  id=btn-choose-new-registration / btn-choose-custody）；数量上限置灰与「改名」仍是本项目必要差异
+- 调整 `src/copreg/App.tsx` / `src/copreg/applications.ts`：仅注释口径（handleAddApplication 由弹窗卡片传型）
+- 文档：`AGENTS.md` §1.2 托管线条目去掉「双卡片弹窗偏离」说法；`docs/copreg-custody.md` §1 入口口径更新；
+  `docs/copreg-multi-app.md` 顶栏描述更新
+- 自检：`npm run check:entry`（83 项全过，顶栏入口改动不影响首屏断言）；`.mcp-work` 四个真机脚本的新增入口
+  改成「独立按钮 → 弹窗卡片」两步点击（verify-multi-app / verify-phone-prefill / verify-app-switch-isolation /
+  verify-cross-tab-apps），未当场跑
+- 回归：`npx tsc --noEmit`（0 错误）、`npm run check:entry`（83 项）；真机 verify 未跑（等发版前或用户开口再整套跑）
+
+### 新增「企业托管」模块（第二条业务线，按设计稿对齐）
+- 用户口径（2026-12-25）：「按照设计稿，新增『企业托管』模块」
+- 新增 `src/copreg/custodyPlan.ts`：托管方案引擎（设计稿 mockData 托管段抽出）—— 三档方案生成
+  （零申报 / 全年无忧小规模 / 全年无忧一般纳税人）、零申报档自选服务、`custody_draft` 存档读写
+  （`CustodyDraft { info, tier, addons: string[] }`）
+- 新增 `src/copreg/components/CustodyInfoStep.tsx` / `CustodyProposalStep.tsx`：设计稿逐字移植
+  （只把 `../data/mockData` 的 import 改成 `../custodyPlan`，其余零改动）
+- 调整 `src/copreg/types.ts`：新增 `EnterpriseServiceType` / `CustodyInfoData` / `AssistStatus3` /
+  `AssistStatus4` / `CustodyTaxType`；`ServiceTierType` 扩成六档（注册三档 + 托管三档）
+- 调整 `src/copreg/applications.ts`：主体记录加 `serviceType` / `isAgreementSigned` / `agreementSignedAt`
+  （含 parse）；`createApplication` 第 4 参收 serviceType；`addApplication` 透传；`defaultCustodyApplicationName`
+- 调整 `src/copreg/components/TopNavbar.tsx`：托管主体徽标口径（ShieldCheck、「托管信息登记」/「待支付与签约」/
+  「已支付 · 待签约」/「已签约 · 托管中」）；下拉底部「新增企业托管」按钮（**有意偏离设计稿的双卡片弹窗**：
+  那会给注册线入口多加一次点击）
+- 调整 `src/copreg/components/ProposalStep.tsx`：按设计稿在组件内把档位类型收窄成 `RegistrationTierType`（注册三档）
+- 调整 `src/copreg/App.tsx`：托管线接线 —— `runtimeFromApplication` 按 `custody_draft` 现算；
+  `handleCustodyInfoSubmit`（现算方案 + 落档 + 进方案页，档位口径照设计稿）；`handleSignAgreement`；
+  `handleDiscardApplication` 同删 `custody_draft`；深链 `?open=fill-details` 对托管主体不生效；
+  两步渲染分流 + 支付页 props 透传（含 `onDiscardCurrentService`）；托管存档 addons 从方案明细取 id
+  （本地 `addonsOf` 返回对象数组，托管存档要 id 字符串）
+- 调整 `src/copreg/components/AgreementAndPaymentStep.tsx`：合并设计稿 isCustody 分支（托管登记信息卡 /
+  托管清单事项 / 托管支付 modal（扫码 + 银行对公，前端模拟 setTimeout）/ 协议 modal 九节托管内容 + 签署 footer /
+  作废确认 modal）；**注册线真实微信 Native 支付路径逐字节未动**；1177 → 2396 行
+- 文档：新增 `docs/copreg-custody.md`；`AGENTS.md` §1.1 对照表补托管三行、§1.2 补托管线有意偏离说明
+- 自检：`npm run check:entry`（83 项全过，App 树渲染不受托管接线影响）；托管专属 check / 真机 verify 未建
+  （等用户实测把口径定下来再补，AGENTS.md §3 按需）
+- 回归：`npx tsc --noEmit`（0 错误）、`npm run check:entry`（83 项）；其余 check / 真机 verify 未跑
+  （等发版前整套回归）
+
 ### 第 5 步 · 主要人员：总经理改为选填；法定代表人 / 财务负责人 / 联系人可由同一人兼任
 - 用户口径（2026-12-21）：「企业主要管理人员：法定代表人与财务负责人，联络人可以同一人。总经理改为不是必填项」
 - 调整 `src/copreg/registration/PersonnelSection.tsx`：去掉 `hasGeneralManagerExercising` 与

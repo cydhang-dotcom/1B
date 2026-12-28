@@ -13,10 +13,15 @@ import {
   ChatMessage,
   RegistrationDetails,
   TimelineNode,
-  ReviewBranch
+  ReviewBranch,
+  CustodyInfoData,
+  EnterpriseServiceType
 } from './types';
 import { TopNavbar } from './components/TopNavbar';
 import { SurveyStep } from './components/SurveyStep';
+import { CustodyInfoStep } from './components/CustodyInfoStep';
+import { CustodyProposalStep } from './components/CustodyProposalStep';
+import { PhoneVerifyModal } from './components/PhoneVerifyModal';
 import { ProposalStep } from './components/ProposalStep';
 import { AgreementAndPaymentStep } from './components/AgreementAndPaymentStep';
 import { ServiceGroupStep, INITIAL_CHAT_MESSAGES } from './components/ServiceGroupStep';
@@ -38,6 +43,17 @@ import {
   savePlanReportFor,
   type PlanRecord
 } from './planDraft';
+import {
+  CUSTODY_ASSIST_ADDONS,
+  INITIAL_CUSTODY_INFO,
+  custodyPlanFromDraft,
+  generateCustodyPlan,
+  getAutoCustodyAddons,
+  loadCustodyDraftFor,
+  removeCustodyDraft,
+  saveCustodyDraftFor,
+  type CustodyTier
+} from './custodyPlan';
 import {
   addApplication,
   applyPaidOrder,
@@ -165,6 +181,11 @@ interface AppRuntime {
   suggestion: PlanSuggestion | null;
   record: PlanRecord | null;
   order: PaymentOrder;
+  /**
+   * 托管线登记信息（注册线为 null，用不到这个字段）。
+   * 托管线没有问卷 / 诊断 / 委托单存档，运行时状态按 custody_draft 存档现建（见 runtimeFromApplication）。
+   */
+  custodyInfo: CustodyInfoData | null;
   details: RegistrationDetails;
   messages: ChatMessage[];
   timeline: TimelineNode[];
@@ -174,6 +195,34 @@ interface AppRuntime {
 
 /** 按主体的存档重建一份运行时状态（切主体 / 刷新时都走它） */
 const runtimeFromApplication = (app: ApplicationRecord): AppRuntime => {
+  // 托管线：没有后端接口、没有问卷 / 诊断 / 委托单存档 —— 登记信息与方案按 custody_draft 存档现算
+  if (app.serviceType === 'custody') {
+    const custodyDraft = loadCustodyDraftFor(app.id);
+    const custodyPlan = custodyDraft ? custodyPlanFromDraft(custodyDraft) : generateCustodyPlan(INITIAL_CUSTODY_INFO);
+    return {
+      survey: emptySurvey(),
+      plan: custodyPlan,
+      suggestion: null,
+      record: null,
+      custodyInfo: custodyDraft ? custodyDraft.info : { ...INITIAL_CUSTODY_INFO },
+      order: {
+        ...emptyOrder(custodyPlan.finalPrice),
+        status: app.order.status,
+        orderNo: app.order.orderNo,
+        paidAt: app.order.paidAt,
+        contactPhone: app.order.contactPhone,
+        // 托管的联系人 / 发票抬头不在订单摘要里（那是注册线的服务端口径），按登记存档补
+        contactName: custodyDraft?.info.contactName ?? '',
+        invoiceTitle: custodyDraft?.info.companyName ?? '',
+        invoiceEmail: custodyDraft?.info.contactEmail ?? '',
+      },
+      details: emptyRegistrationDetails(),
+      messages: INITIAL_CHAT_MESSAGES,
+      timeline: INITIAL_TIMELINE_NODES,
+      reviewBranch: 'complete',
+      bankBooked: false,
+    };
+  }
   const draft = loadPlanDraftFor(app.id);
   const suggestion = draft?.report ?? null;
   const survey = draft?.survey ?? emptySurvey();
@@ -189,6 +238,7 @@ const runtimeFromApplication = (app: ApplicationRecord): AppRuntime => {
     plan,
     suggestion,
     record: draft?.record ?? null,
+    custodyInfo: null,
     // 订单详情接口才有；本地只留摘要（状态 / 单号 / 支付时间 / 手机号 / 金额）
     order: {
       ...emptyOrder(plan.finalPrice),
@@ -267,7 +317,11 @@ export default function App() {
       const intent = typeof window === 'undefined' ? null : openIntentOf(window.location.search);
       if (intent !== null) {
         const target = state.applications.find((app) => app.id === state.activeAppId) ?? state.applications[0];
-        if (allowsFillDetailsIntent(target.order.status === 'paid', target.isDetailsSubmitted)) {
+        // 托管主体不走「申报资料填报」（那是注册线第 5 步），深链带进来也不认
+        if (
+          target.serviceType !== 'custody' &&
+          allowsFillDetailsIntent(target.order.status === 'paid', target.isDetailsSubmitted)
+        ) {
           deepLinkRef.current = true;
           // **只记会话级浏览位置，不改落盘步骤**：登记的进度最大到 payment（见 canPersistStep）
           deepLinkStepRef.current = intent;
@@ -360,7 +414,7 @@ export default function App() {
     setApps((prev) => updateApplication(prev, prev.activeAppId, updater));
   };
 
-  const { survey, plan, suggestion: planSuggestion, record: planRecord, order, details, messages, timeline, reviewBranch, bankBooked } = runtime;
+  const { survey, plan, suggestion: planSuggestion, record: planRecord, order, custodyInfo, details, messages, timeline, reviewBranch, bankBooked } = runtime;
 
   /**
    * **这条链接**的分享人（`?shareUserUuid=`，只在挂载时读一次）。
@@ -584,14 +638,15 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleAddApplication = () => {
+  /** 新增主体：类型选择弹窗的「新注册企业」传 'registration'（缺省）、「企业托管」传 'custody'（2026-12-25 对齐设计稿） */
+  const handleAddApplication = (serviceType: EnterpriseServiceType = 'registration') => {
     // 多主体开关（applications.MULTI_APPLICATION_ENABLED）关掉时顶栏没有入口，
     // 这里再兜一层，避免别处调用绕过去
     if (!MULTI_APPLICATION_ENABLED) {
       setNotice('多主体申请暂未开放，当前只能办理一个主体');
       return;
     }
-    const result = addApplication(apps);
+    const result = addApplication(apps, { serviceType });
     if (!result.ok) {
       setNotice('最多只能同时申请 5 个主体，请先作废一个不用的');
       return;
@@ -606,6 +661,92 @@ export default function App() {
   const handleRenameApplication = (id: string, name: string) => {
     writeIntentRef.current.dirty.add(id);
     setApps((prev) => renameApplication(prev, id, name));
+  };
+
+  /**
+   * 托管线第 1 步提交：登记信息 → 现算托管方案 → 落方案页。
+   *
+   * 注册线的对应动作（handleSurveySubmit）要调后端接口建委托单；托管线没有后端 ——
+   * 方案由 generateCustodyPlan 按登记信息现算，存档落到该主体的 custody_draft（见 custodyPlan.ts）；
+   * 委托单号在支付时前端模拟（托管支付是设计稿的模拟口径，见 AgreementAndPaymentStep 的托管分支）。
+   *
+   * 档位口径（与设计稿一致）：上一份方案已是零申报档就保持；否则按纳税人身份定
+   * 全年无忧档（一般纳税人 → general 档，其余 → small 档）。
+   */
+  const handleCustodyInfoSubmit = (verifiedPhone?: string) => {
+    const info = custodyInfo ?? INITIAL_CUSTODY_INFO;
+    const appId = activeApp.id;
+    const previousTier = plan.selectedTier;
+    // 订单电话 = 验证过的手机号（注册线同口径：订单电话来自弹框验证、不是来自表单）；
+    // 改方案路径（主体已有电话、不弹框）沿用单上已有的电话 ——
+    // 否则未经验证的表单联系电话会冒充「已验证」（见 handleCustodyInfoSubmitGate 的跳过判据）
+    const orderPhone = verifiedPhone || order.contactPhone;
+    const preferredTier: CustodyTier =
+      previousTier === 'custody_zero'
+        ? 'custody_zero'
+        : info.taxpayerType === '一般纳税人'
+        ? 'custody_worry_free_general'
+        : 'custody_worry_free_small';
+    // 零申报档允许自选服务（按登记信息自动勾选，用户可取消）；其余档位加购恒为空
+    const autoAddons = getAutoCustodyAddons(info);
+    const newPlan = generateCustodyPlan(info, preferredTier, preferredTier === 'custody_zero' ? autoAddons : []);
+    saveCustodyDraftFor(appId, {
+      info,
+      tier: preferredTier,
+      addons: preferredTier === 'custody_zero' ? autoAddons : [],
+    });
+
+    updateRuntime((current) => ({
+      ...current,
+      custodyInfo: info,
+      plan: newPlan,
+      order: {
+        ...current.order,
+        amount: newPlan.finalPrice,
+        contactName: info.contactName,
+        contactPhone: orderPhone,
+        invoiceTitle: info.companyName,
+        invoiceEmail: info.contactEmail,
+      },
+    }));
+    updateActiveApp((app) => ({
+      ...app,
+      // 主体名：登记信息里有企业名称就用它（提交时同步；注册线是「诊断回来派生名」同一时机）
+      name: info.companyName.trim() || app.name,
+      order: {
+        ...app.order,
+        amount: newPlan.finalPrice,
+        contactPhone: orderPhone,
+        tierName: newPlan.tierName,
+      },
+    }));
+    unlockStep('proposal');
+    setCurrentStep('proposal');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  /** 托管线签协议（前端模拟；注册线没有签约这一步）：签署状态落到主体记录，顶栏徽标与支付页都读它 */
+  const handleSignAgreement = () => {
+    const signedAt = new Date().toLocaleString('zh-CN', { hour12: false });
+    updateActiveApp((app) => ({ ...app, isAgreementSigned: true, agreementSignedAt: signedAt }));
+  };
+
+  /** 首次生成（主体还没有电话）时弹手机号验证弹框；判据见 handleCustodyInfoSubmitGate 注释 */
+  const [showCustodyPhoneModal, setShowCustodyPhoneModal] = useState(false);
+
+  /**
+   * 托管线第 1 步「生成托管方案与报价」的闸门（2026-12-28，复用注册线手机验证逻辑）：
+   * 注册线的判据是 modifyRecordId —— 本地已有委托单号就不弹框（改方案路径，
+   * SurveyStep.tsx:275-281）；托管线没有后端单号，等价的本地标记 = 本主体已有
+   * 联系电话（order.contactPhone，第一次验证生成时写入）：有电话 = 之前验证过，
+   * 直接生成；没电话 = 第一次，弹 PhoneVerifyModal。
+   */
+  const handleCustodyInfoSubmitGate = () => {
+    if (order.contactPhone !== '') {
+      handleCustodyInfoSubmit();
+      return;
+    }
+    setShowCustodyPhoneModal(true);
   };
 
   /**
@@ -666,6 +807,8 @@ export default function App() {
     }
     clearPlanDraftFor(id);
     removeRegistrationDraft(id);
+    // 托管主体另有一份 custody_draft 存档；注册主体删的是不存在的键，无副作用
+    removeCustodyDraft(id);
     writeIntentRef.current.removed.add(id);
     // 作废的正好是当前主体时会顺延到另一个主体 —— 只有这种情况下本标签页才改存档的 activeAppId；
     // 作废别的（非当前）主体时，别的标签页正指着的那个主体不该被这次落盘拽走
@@ -991,7 +1134,7 @@ export default function App() {
 
       {/* Main Content Area */}
       <main className="relative z-10 flex-1">
-        {currentStep === 'survey' && (
+        {currentStep === 'survey' && activeApp.serviceType !== 'custody' && (
           <SurveyStep
             key={`${activeApp.id}-survey`}
             survey={survey}
@@ -1006,7 +1149,37 @@ export default function App() {
           />
         )}
 
-        {currentStep === 'proposal' && (
+        {/* 托管线第 1 步（2026-12 对齐设计稿）：登记信息表单；提交现算方案落方案页 */}
+        {currentStep === 'survey' && activeApp.serviceType === 'custody' && (
+          <CustodyInfoStep
+            key={`${activeApp.id}-custody-info`}
+            custodyInfo={custodyInfo ?? INITIAL_CUSTODY_INFO}
+            onChange={(nextInfo) => updateRuntime((current) => ({ ...current, custodyInfo: nextInfo }))}
+            onSubmit={handleCustodyInfoSubmitGate}
+            onDiscardCurrentService={
+              order.status !== 'paid' ? () => handleDiscardApplication(activeApp.id) : undefined
+            }
+          />
+        )}
+
+        {/* 托管线手机号验证弹框（复用注册线 PhoneVerifyModal）：只在第一次生成（主体还没有电话）时弹。
+            验证凭据（smsCodeId / smsValidCode）目前只过前端闸门 —— 服务端比对要等业务接口
+            phoneNumber 信封（docs/copreg-custody-api.md §3.6）；发短信仍走现有场景号。 */}
+        {showCustodyPhoneModal && (
+          <PhoneVerifyModal
+            initialPhone={suggestedContactPhone(apps, activeApp.id, order.contactPhone)}
+            submitLabel="验证并生成托管方案"
+            busy={false}
+            error=""
+            onVerified={(verification) => {
+              setShowCustodyPhoneModal(false);
+              handleCustodyInfoSubmit(verification.mobile);
+            }}
+            onClose={() => setShowCustodyPhoneModal(false)}
+          />
+        )}
+
+        {currentStep === 'proposal' && activeApp.serviceType !== 'custody' && (
           <ProposalStep
             key={`${activeApp.id}-proposal`}
             plan={plan}
@@ -1037,15 +1210,64 @@ export default function App() {
           />
         )}
 
+        {/* 托管线第 2 步（2026-12 对齐设计稿）：托管方案页（三档托管套餐 + 零申报档自选服务） */}
+        {currentStep === 'proposal' && activeApp.serviceType === 'custody' && (
+          <CustodyProposalStep
+            key={`${activeApp.id}-custody-proposal`}
+            custodyInfo={custodyInfo ?? INITIAL_CUSTODY_INFO}
+            plan={plan}
+            onUpdatePlan={(newPlan) => {
+              updateRuntime((current) => ({
+                ...current,
+                plan: newPlan,
+                order: { ...current.order, amount: newPlan.finalPrice },
+              }));
+              // 档位切换与自选服务勾选也落进托管存档，刷新后回到上次选中的
+              saveCustodyDraftFor(activeApp.id, {
+                info: custodyInfo ?? INITIAL_CUSTODY_INFO,
+                tier: newPlan.selectedTier as CustodyTier,
+                // 托管存档存的是 id 字符串数组（custodyPlan.ts 的 loadCustodyDraftFor 也按 id 校验）；
+                // 本地 addonsOf 返回的是 PlanAddon[] 对象数组（注册线存档的形状），这里从方案明细里取 id
+                addons: newPlan.items
+                  .filter((it) => CUSTODY_ASSIST_ADDONS.some((addon) => addon.id === it.id))
+                  .map((it) => it.id),
+              });
+              updateActiveApp((app) => ({
+                ...app,
+                order: { ...app.order, amount: newPlan.finalPrice, tierName: newPlan.tierName },
+              }));
+            }}
+            onProceed={() => {
+              // 登记信息里的联系电话带上订单（支付页「经办联系电话」默认值；设计稿同口径）
+              const phone = (custodyInfo ?? INITIAL_CUSTODY_INFO).contactPhone;
+              if (phone) {
+                updateRuntime((current) => ({ ...current, order: { ...current.order, contactPhone: phone } }));
+              }
+              handleProposalProceed();
+            }}
+            onBack={() => {
+              setCurrentStep('survey');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            onDiscardCurrentService={
+              order.status !== 'paid' ? () => handleDiscardApplication(activeApp.id) : undefined
+            }
+          />
+        )}
+
         {(currentStep === 'agreement' || currentStep === 'payment') && (
           <AgreementAndPaymentStep
             key={`${activeApp.id}-payment`}
             appId={activeApp.id}
+            serviceType={activeApp.serviceType ?? 'registration'}
+            custodyInfo={custodyInfo}
             plan={plan}
             order={order}
             busUnionId={planRecord?.recordId ?? ''}
             shareUserUuid={planRecord?.shareUserUuid ?? ''}
             isDetailsSubmitted={isDetailsSubmitted}
+            isAgreementSigned={activeApp.isAgreementSigned === true}
+            agreementSignedAt={activeApp.agreementSignedAt ?? ''}
             paidView={paidView}
             onUpdateOrder={(orderUpdater) => {
               updateRuntime((current) => ({
@@ -1055,6 +1277,15 @@ export default function App() {
             }}
             onPaymentSuccess={handlePaymentSuccess}
             onProceedToFillDetails={handleProceedToFillDetails}
+            onSignAgreement={handleSignAgreement}
+            onEditCustodyInfo={() => {
+              setCurrentStep('survey');
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+            // 作废入口（设计稿支付页 hero 的「作废当前服务」按钮 + 作废确认 modal 的回调）；已支付不给作废
+            onDiscardCurrentService={
+              order.status !== 'paid' ? () => handleDiscardApplication(activeApp.id) : undefined
+            }
             onBack={() => {
               setCurrentStep('proposal');
               window.scrollTo({ top: 0, behavior: 'smooth' });

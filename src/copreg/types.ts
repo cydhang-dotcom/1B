@@ -33,7 +33,48 @@ export interface QuotationItem {
   tag?: string;
 }
 
-export type ServiceTierType = 'standard' | 'bundle_small' | 'bundle_general';
+/**
+ * 服务线：'registration' 企业设立（注册线，缺省）/ 'custody' 企业托管（托管线）。
+ * 托管线是 2026-12 从设计稿对齐过来的存续企业财税托管服务，与注册线共用同一套
+ * 主体列表 / 步骤路由 / 支付页骨架，但方案与报价独立（见 custodyPlan.ts）。
+ */
+export type EnterpriseServiceType = 'registration' | 'custody';
+
+/** 托管登记信息里「银行基本户 / 税务登记」这类事项的三态 */
+export type AssistStatus3 = '已完成' | '未完成，需协助办理' | '未完成，自行办理';
+/** 社保 / 公积金这类事项的四态：比三态多一个「暂不需要」 */
+export type AssistStatus4 = '已完成' | '未完成，需协助办理' | '未完成，自行办理' | '暂不需要';
+/** 托管登记的纳税人身份三态 */
+export type CustodyTaxType = '小规模纳税人' | '一般纳税人' | '尚未确认';
+
+/** 托管线第 1 步的登记信息（13 个字段）；坏存档由 custodyPlan.ts 的 custodyInfoOf 收成空串 */
+export interface CustodyInfoData {
+  companyName: string;
+  contactName: string;
+  contactPhone: string;
+contactEmail: string;
+  contactAddress: string;
+  legalRepName: string;
+  legalRepIdCard: string;
+  legalRepPhone: string;
+  bankAccountStatus: AssistStatus3 | '';
+  taxRegistrationStatus: AssistStatus3 | '';
+  taxpayerType: CustodyTaxType | '';
+  socialSecurityStatus: AssistStatus4 | '';
+  housingFundStatus: AssistStatus4 | '';
+}
+
+/**
+ * 套餐档位。前三档是注册线（企业设立）；后三档是托管线（企业托管），注册线永远不会选到 ——
+ * 托管方案由 custodyPlan.ts 的 generateCustodyPlan 计算，不走注册线的报价器。
+ */
+export type ServiceTierType =
+  | 'standard'
+  | 'bundle_small'
+  | 'bundle_general'
+  | 'custody_zero'
+  | 'custody_worry_free_small'
+  | 'custody_worry_free_general';
 
 /**
  * 架构诊断接口返回的**报告结构**（2026-09 后端改版后的真实形状）。
