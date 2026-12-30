@@ -15,13 +15,16 @@ import {
   TimelineNode,
   ReviewBranch,
   CustodyInfoData,
-  EnterpriseServiceType
+  EnterpriseServiceType,
+  CustodyLicenseFile,
+  CustodyLicenseOcr
 } from './types';
 import { TopNavbar } from './components/TopNavbar';
 import { SurveyStep } from './components/SurveyStep';
 import { CustodyInfoStep } from './components/CustodyInfoStep';
 import { CustodyProposalStep } from './components/CustodyProposalStep';
 import { PhoneVerifyModal } from './components/PhoneVerifyModal';
+import { ServiceTypeChoiceModal } from './components/ServiceTypeChoiceModal';
 import { ProposalStep } from './components/ProposalStep';
 import { AgreementAndPaymentStep } from './components/AgreementAndPaymentStep';
 import { ServiceGroupStep, INITIAL_CHAT_MESSAGES } from './components/ServiceGroupStep';
@@ -59,6 +62,7 @@ import {
   applyPaidOrder,
   createApplication,
   defaultApplicationName,
+  defaultCustodyApplicationName,
   deriveApplicationName,
   discardApplication,
   ensureApplicationsState,
@@ -89,8 +93,30 @@ import {
 } from './stepRoute';
 import { useShareUserUuid } from '../hooks/useShareUserUuid';
 import { fetchPaymentStatus } from './paymentStatus';
+import {
+  custodyCreate,
+  custodySignFlowOf,
+  CustodyScbUuidMissingError,
+  getCustodyAgreementStatus,
+  initCustodyAgreement,
+  saveCustodyOpenInfo,
+  uploadCustodyBusLicense,
+  type CustodyAgreementStatusVo,
+  type CustodySignFlow
+} from './custodyApi';
 import { createOrderStatusChecker, type OrderStatusChecker } from './orderStatusCheck';
-import { PAY_HOST, WECHAT_NATIVE_CREATE_PATH, WECHAT_NATIVE_QUERY_PATH } from '../config/api';
+import {
+  CUSTODY_AGREEMENT_INIT_PATH,
+  CUSTODY_AGREEMENT_STATUS_PATH,
+  CUSTODY_BUS_LICENSE_PATH,
+  CUSTODY_CREATE_PATH,
+  DOC_HOST,
+  FILE_UPLOAD_HOST,
+  OPEN_INFO_PATH,
+  PAY_HOST,
+  WECHAT_NATIVE_CREATE_PATH,
+  WECHAT_NATIVE_QUERY_PATH
+} from '../config/api';
 import type { PayEndpoints } from '../payment/client';
 
 /**
@@ -102,6 +128,20 @@ const PAY_ENDPOINTS: PayEndpoints = {
   host: PAY_HOST,
   createPath: WECHAT_NATIVE_CREATE_PATH,
   queryPath: WECHAT_NATIVE_QUERY_PATH
+};
+
+/**
+ * 托管线接口端点（规格 docs/copreg-custody-api-spec.md）：React 层统一从 config/api.ts 读好
+ * 注入 custodyApi —— 那个模块不读 import.meta.env，tsx 自检脚本才跑得起来。
+ * 各接口与 open-info / wx-pay 同族，挂在 DOC_HOST 下；唯营业执照上传是 multipart 文件、走 zuul
+ * 网关，host 用 FILE_UPLOAD_HOST（2026-12-29 起新增营业执照上传与法大大签约）。
+ */
+const CUSTODY_ENDPOINTS = {
+  create: { host: DOC_HOST, path: CUSTODY_CREATE_PATH },
+  openInfo: { host: DOC_HOST, path: OPEN_INFO_PATH },
+  busLicense: { host: FILE_UPLOAD_HOST, path: CUSTODY_BUS_LICENSE_PATH },
+  agreementInit: { host: DOC_HOST, path: CUSTODY_AGREEMENT_INIT_PATH },
+  agreementStatus: { host: DOC_HOST, path: CUSTODY_AGREEMENT_STATUS_PATH }
 };
 
 /**
@@ -183,9 +223,21 @@ interface AppRuntime {
   order: PaymentOrder;
   /**
    * 托管线登记信息（注册线为 null，用不到这个字段）。
-   * 托管线没有问卷 / 诊断 / 委托单存档，运行时状态按 custody_draft 存档现建（见 runtimeFromApplication）。
+   * 托管线没有问卷 / 诊断环节，运行时状态按 custody_draft 存档现建（见 runtimeFromApplication）；
+   * 委托单号由 custody-create 接口建（规格 §2.1），随存档一起落。
    */
   custodyInfo: CustodyInfoData | null;
+  /**
+   * 托管单号（custody-create 返回，随 custody_draft 存档落盘；注册线恒为空串）。
+   * 支付下单/查单挂在它上（规格 docs/copreg-custody-api-spec.md §2.1）；上传执照与法大大签约走 custodyScbUuid。
+   */
+  custodyBusUnionId: string;
+  /**
+   * 开户单 uuid（custody-create 返回，随 custody_draft 存档落盘；注册线恒为空串）。
+   * 上传营业执照、发起/查询签约接口拿它做标识（接口文档 copreg-custody-license-sign-api.md，2026-12-29 新增）。
+   * 接线前建的旧存档没有这个字段 = 空串：该主体上传执照 / 签约时阻断并提示重新生成方案。
+   */
+  custodyScbUuid: string;
   details: RegistrationDetails;
   messages: ChatMessage[];
   timeline: TimelineNode[];
@@ -195,7 +247,8 @@ interface AppRuntime {
 
 /** 按主体的存档重建一份运行时状态（切主体 / 刷新时都走它） */
 const runtimeFromApplication = (app: ApplicationRecord): AppRuntime => {
-  // 托管线：没有后端接口、没有问卷 / 诊断 / 委托单存档 —— 登记信息与方案按 custody_draft 存档现算
+  // 托管线：没有问卷 / 诊断环节 —— 登记信息与方案按 custody_draft 存档现算；
+  // 委托单号也在那份存档里（custody-create 建单后随存档落盘，规格 §2.1）
   if (app.serviceType === 'custody') {
     const custodyDraft = loadCustodyDraftFor(app.id);
     const custodyPlan = custodyDraft ? custodyPlanFromDraft(custodyDraft) : generateCustodyPlan(INITIAL_CUSTODY_INFO);
@@ -205,6 +258,8 @@ const runtimeFromApplication = (app: ApplicationRecord): AppRuntime => {
       suggestion: null,
       record: null,
       custodyInfo: custodyDraft ? custodyDraft.info : { ...INITIAL_CUSTODY_INFO },
+      custodyBusUnionId: custodyDraft?.busUnionId ?? '',
+      custodyScbUuid: custodyDraft?.scbUuid ?? '',
       order: {
         ...emptyOrder(custodyPlan.finalPrice),
         status: app.order.status,
@@ -239,6 +294,8 @@ const runtimeFromApplication = (app: ApplicationRecord): AppRuntime => {
     suggestion,
     record: draft?.record ?? null,
     custodyInfo: null,
+    custodyBusUnionId: '',
+    custodyScbUuid: '',
     // 订单详情接口才有；本地只留摘要（状态 / 单号 / 支付时间 / 手机号 / 金额）
     order: {
       ...emptyOrder(plan.finalPrice),
@@ -280,10 +337,12 @@ const orderSummaryOf = (appId: string): OrderSummaryPatch | null => {
 
 export default function App() {
   /**
-   * 首帧：读主体列表 → 没有就按老存档迁移成「主体 #1」→ 再没有就建一个空白主体。
+   * 首帧：读主体列表 → 有列表就收口 activeAppId / 回填摘要 / 认深链；
+   * **没有列表（首访）不再自动建主体落盘** —— 临时主体只在内存里，弹「选择服务类型」框
+   * 让用户确定第一个主体的类型（2026-12-30 用户要求，见 needsServiceTypeChoice）。
    * 连空白主体都存不下（隐私模式 / 配额满）时退回内存里的一份，并提示「本次填写不会被保存」。
    */
-  const bootstrapRef = useRef<{ state: ApplicationsState; notice: string | null } | null>(null);
+  const bootstrapRef = useRef<{ state: ApplicationsState; notice: string | null; needsServiceTypeChoice: boolean } | null>(null);
   /**
    * 这次是**从支付成功页的「申报资料填报」按钮新开的标签页**吗（`?open=fill-details`）？
    * 是的话：付过款就把落点直接定到第 5 步，并把这个参数抹掉（见下面那个挂载 effect）。
@@ -292,12 +351,25 @@ export default function App() {
   /** 深链要落的步骤（只作为会话级浏览位置，见下面 viewStep 的注释） */
   const deepLinkStepRef = useRef<ProcessStep | null>(null);
   if (bootstrapRef.current === null) {
-    const ensured = typeof window === 'undefined' ? null : ensureApplicationsState(window.localStorage);
-    if (ensured === null) {
+    const hasWindow = typeof window !== 'undefined';
+    // 先只看一眼有没有主体列表：没有的话**先不落盘** —— ensureApplicationsState 会顺手建一个
+    // 注册主体并写盘，首访就再也不弹类型确认框了；落盘等用户选完类型（handleInitialServiceTypeChoice）
+    const stored = hasWindow ? readApplicationsState(window.localStorage) : null;
+    const ensured = hasWindow && stored !== null ? ensureApplicationsState(window.localStorage) : null;
+    if (hasWindow && stored === null) {
+      // 首访（本地无主体列表）：内存里先垫一份注册线临时主体撑住渲染，弹框等用户定类型
+      const fresh = createApplication(Date.now(), 0);
+      bootstrapRef.current = {
+        state: { applications: [fresh], activeAppId: fresh.id },
+        notice: null,
+        needsServiceTypeChoice: true,
+      };
+    } else if (ensured === null) {
       const fresh = createApplication(Date.now(), 0);
       bootstrapRef.current = {
         state: { applications: [fresh], activeAppId: fresh.id },
         notice: '本地存档不可用（浏览器可能禁用了本地存储），本次填写不会被保存',
+        needsServiceTypeChoice: false,
       };
     } else {
       // 回填早期存档缺的「套餐 / 金额」摘要：顶栏下拉要拿它显示「套餐: X · ¥Y」
@@ -332,7 +404,7 @@ export default function App() {
         }
       }
       if (state !== ensured.state) writeApplicationsState(window.localStorage, state);
-      bootstrapRef.current = { state, notice: null };
+      bootstrapRef.current = { state, notice: null, needsServiceTypeChoice: false };
     }
   }
 
@@ -354,6 +426,13 @@ export default function App() {
   }, []);
 
   const [apps, setApps] = useState<ApplicationsState>(bootstrapRef.current.state);
+  /**
+   * 服务类型确认弹框还开着（2026-12-30 用户要求）：首访（本地没有主体列表）时弹，
+   * 作废掉唯一主体后也复用它（那时存档已写成空列表，见 handleDiscardApplication）。
+   * 开着期间临时主体只在内存里、**不落盘**（见合并写 effect 的闸门），
+   * 用户没选就关页面的话，下次进来还是「本地无数据」，弹框会再弹。
+   */
+  const [needsServiceTypeChoice, setNeedsServiceTypeChoice] = useState(bootstrapRef.current.needsServiceTypeChoice);
   // 每个主体一份运行时；切到没加载过的主体时按它的存档现建
   const [runtimes, setRuntimes] = useState<Record<string, AppRuntime>>(() => {
     const initial = bootstrapRef.current!.state;
@@ -381,6 +460,9 @@ export default function App() {
   });
 
   useEffect(() => {
+    // 服务类型未确认前不落盘：临时主体只是渲染占位，写下去「本地无数据」就不成立了
+    // （合并写会把它当正式存档补上主体列表，刷新后弹框永远不再出现）
+    if (needsServiceTypeChoice) return;
     const intent = writeIntentRef.current;
     const stored = readApplicationsState(window.localStorage);
     const merged = mergeApplicationsWrite(stored, apps, {
@@ -392,7 +474,7 @@ export default function App() {
     intent.removed.clear();
     intent.takeActive = false;
     if (merged.changed) writeApplicationsState(window.localStorage, merged.state);
-  }, [apps]);
+  }, [apps, needsServiceTypeChoice]);
 
   /** 切到没加载过的主体时，按它的存档补一份运行时 */
   useEffect(() => {
@@ -414,7 +496,7 @@ export default function App() {
     setApps((prev) => updateApplication(prev, prev.activeAppId, updater));
   };
 
-  const { survey, plan, suggestion: planSuggestion, record: planRecord, order, custodyInfo, details, messages, timeline, reviewBranch, bankBooked } = runtime;
+  const { survey, plan, suggestion: planSuggestion, record: planRecord, order, custodyInfo, custodyBusUnionId, custodyScbUuid, details, messages, timeline, reviewBranch, bankBooked } = runtime;
 
   /**
    * **这条链接**的分享人（`?shareUserUuid=`，只在挂载时读一次）。
@@ -658,29 +740,66 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  /**
+   * 服务类型确认（2026-12-30 用户要求）：首访（本地没有主体列表）时弹框，
+   * 作废掉唯一主体后也复用 —— 那时垫的临时主体同样已按注册线建好。
+   * 选「企业托管」就地转成托管线（类型 + 默认名）并重建运行时，选「新注册企业」原样保留。
+   * 两条路都在这里**显式落盘** —— 确认前列表要么没落盘（首访）、要么只落了空列表
+   * （作废唯一主体后），用户没选就关页面的话，下次进来还是会落确认弹框。
+   */
+  const handleInitialServiceTypeChoice = (serviceType: EnterpriseServiceType) => {
+    const provisionalId = activeApp.id;
+    let next = apps;
+    if (serviceType === 'custody') {
+      writeIntentRef.current.dirty.add(provisionalId);
+      next = updateApplication(apps, provisionalId, (app) => ({
+        ...app,
+        serviceType: 'custody',
+        // 临时主体恒是第一份（首访垫的 / 作废唯一主体后垫的都是）；名字与顶栏「新增企业」建托管主体的缺省名一致
+        name: defaultCustodyApplicationName(activeIndex),
+      }));
+      const custodyApp = next.applications.find((app) => app.id === provisionalId) ?? next.applications[0];
+      // 启动时按注册线建的运行时不再适用：按托管存档重建（没有存档 → 初始登记信息 + 现算方案）
+      setRuntimes((prev) => ({ ...prev, [provisionalId]: runtimeFromApplication(custodyApp) }));
+    }
+    setNeedsServiceTypeChoice(false);
+    setApps(next);
+    if (!writeApplicationsState(window.localStorage, next)) {
+      setNotice('本地存档不可用（浏览器可能禁用了本地存储），本次填写不会被保存');
+    }
+  };
+
   const handleRenameApplication = (id: string, name: string) => {
     writeIntentRef.current.dirty.add(id);
     setApps((prev) => renameApplication(prev, id, name));
   };
 
   /**
-   * 托管线第 1 步提交：登记信息 → 现算托管方案 → 落方案页。
+   * 托管线第 1 步提交（已接真实接口，规格 docs/copreg-custody-api-spec.md §2.1/§2.2）：
+   *   首次（存档里没有单号）→ ① custody-create 建单拿 busUnionId → 单号随存档先落盘
+   *   （② 失败重试时跳过 ①，不会重复建单）→ ② open-info 送登记信息 + 方案快照
+   *   （var2 托管信封、savaType=1、serviceType='custody'）；
+   *   改方案（存档已有单号）→ 跳过 ①，带同一单号重发 ②（规格 §2.2 时机）。
+   *   两步全部成功才落运行时状态、进方案页；失败给中文提示、留在登记页。
    *
-   * 注册线的对应动作（handleSurveySubmit）要调后端接口建委托单；托管线没有后端 ——
-   * 方案由 generateCustodyPlan 按登记信息现算，存档落到该主体的 custody_draft（见 custodyPlan.ts）；
-   * 委托单号在支付时前端模拟（托管支付是设计稿的模拟口径，见 AgreementAndPaymentStep 的托管分支）。
+   * 注册线的对应动作（handleSurveySubmit）的单号是 diagnose-architecture 同一次响应返回的
+   * recordId；托管没有诊断环节，建单是单独的接口（规格 §2.1 推荐理由）。
    *
    * 档位口径（与设计稿一致）：上一份方案已是零申报档就保持；否则按纳税人身份定
    * 全年无忧档（一般纳税人 → general 档，其余 → small 档）。
+   *
+   * @returns '' = 全链路成功（调用方可关弹框 / 前进）；非空 = 失败中文原因
+   *（已 setNotice；调用方开着弹框时还要用 PhoneVerifyModal 的 error prop 展示 ——
+   * 接口失败留在弹框里原地重试，不用重填手机号重收验证码）
    */
-  const handleCustodyInfoSubmit = (verifiedPhone?: string) => {
+  const handleCustodyInfoSubmit = async (verification?: PhoneVerification): Promise<string> => {
     const info = custodyInfo ?? INITIAL_CUSTODY_INFO;
     const appId = activeApp.id;
     const previousTier = plan.selectedTier;
     // 订单电话 = 验证过的手机号（注册线同口径：订单电话来自弹框验证、不是来自表单）；
-    // 改方案路径（主体已有电话、不弹框）沿用单上已有的电话 ——
+    // 改方案路径（不弹框、没有验证）沿用单上已有的电话 ——
     // 否则未经验证的表单联系电话会冒充「已验证」（见 handleCustodyInfoSubmitGate 的跳过判据）
-    const orderPhone = verifiedPhone || order.contactPhone;
+    const orderPhone = verification?.mobile || order.contactPhone;
     const preferredTier: CustodyTier =
       previousTier === 'custody_zero'
         ? 'custody_zero'
@@ -689,12 +808,52 @@ export default function App() {
         : 'custody_worry_free_small';
     // 零申报档允许自选服务（按登记信息自动勾选，用户可取消）；其余档位加购恒为空
     const autoAddons = getAutoCustodyAddons(info);
-    const newPlan = generateCustodyPlan(info, preferredTier, preferredTier === 'custody_zero' ? autoAddons : []);
-    saveCustodyDraftFor(appId, {
-      info,
-      tier: preferredTier,
-      addons: preferredTier === 'custody_zero' ? autoAddons : [],
-    });
+    const addons = preferredTier === 'custody_zero' ? autoAddons : [];
+    const newPlan = generateCustodyPlan(info, preferredTier, addons);
+
+    // ① 建单：仅首次。失败留在登记页（不落存档、不前进），提示用接口给的原因（规格 §2.1 错误约定）
+    const existingDraft = loadCustodyDraftFor(appId);
+    let busUnionId = existingDraft?.busUnionId ?? '';
+    let scbUuid = existingDraft?.scbUuid ?? '';
+    if (busUnionId === '') {
+      try {
+        const created = await custodyCreate(CUSTODY_ENDPOINTS.create, {
+          custodyInfo: info,
+          tier: preferredTier,
+          addons,
+          // 验证信封：弹框验证过才带；改方案路径没有验证、不带（v1 可省，规格 §5.7 服务端要不要强制后端定）
+          phoneNumber: verification
+            ? { mobile: verification.mobile, smsCodeId: verification.smsCodeId, smsValidCode: verification.smsValidCode }
+            : undefined,
+          shareUserUuid: shareUserUuid ?? ''
+        });
+        busUnionId = created.busUnionId;
+        // scbUuid 是 2026-12-29 接口文档新增字段：老后端可能不返回（空串），
+        // 用到执照/签约接口时再阻断，这里不缺省当成建单失败
+        scbUuid = created.scbUuid;
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : '托管建单失败，请稍后重试';
+        setNotice(reason);
+        return reason;
+      }
+    }
+
+    // 单号随存档先落盘（在 ② 之前）：② 失败再提交时跳过 ①，不会重复建单
+    saveCustodyDraftFor(appId, { info, tier: preferredTier, addons, busUnionId, scbUuid });
+    updateRuntime((current) => ({ ...current, custodyBusUnionId: busUnionId, custodyScbUuid: scbUuid }));
+
+    // ② 登记信息 + 方案快照 → open-info（var2 托管信封；失败留在页上，重试只重发 ②）
+    try {
+      await saveCustodyOpenInfo(CUSTODY_ENDPOINTS.openInfo, {
+        busUnionId,
+        custodyInfo: info,
+        plan: newPlan
+      });
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : '托管登记信息保存失败，请重试提交';
+      setNotice(reason);
+      return reason;
+    }
 
     updateRuntime((current) => ({
       ...current,
@@ -723,29 +882,126 @@ export default function App() {
     unlockStep('proposal');
     setCurrentStep('proposal');
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    return '';
   };
-
-  /** 托管线签协议（前端模拟；注册线没有签约这一步）：签署状态落到主体记录，顶栏徽标与支付页都读它 */
-  const handleSignAgreement = () => {
-    const signedAt = new Date().toLocaleString('zh-CN', { hour12: false });
-    updateActiveApp((app) => ({ ...app, isAgreementSigned: true, agreementSignedAt: signedAt }));
-  };
-
-  /** 首次生成（主体还没有电话）时弹手机号验证弹框；判据见 handleCustodyInfoSubmitGate 注释 */
-  const [showCustodyPhoneModal, setShowCustodyPhoneModal] = useState(false);
 
   /**
-   * 托管线第 1 步「生成托管方案与报价」的闸门（2026-12-28，复用注册线手机验证逻辑）：
-   * 注册线的判据是 modifyRecordId —— 本地已有委托单号就不弹框（改方案路径，
-   * SurveyStep.tsx:275-281）；托管线没有后端单号，等价的本地标记 = 本主体已有
-   * 联系电话（order.contactPhone，第一次验证生成时写入）：有电话 = 之前验证过，
-   * 直接生成；没电话 = 第一次，弹 PhoneVerifyModal。
+   * 签约状态快照落主体记录（服务端 custody-agreement/status 才是权威，这份供刷新后渲染）。
+   * status='30'（双方签完并归档）才算「已签署」：顶栏徽标与清单读 isAgreementSigned；
+   * agreementSignedAt 用服务端 signedAt（ISO-8601 带时区）转本地时区串，缺失/坏值回落原值。
+   */
+  const persistCustodySignState = (vo: CustodyAgreementStatusVo) => {
+    const signed = vo.signed || vo.status === '30';
+    let signedAtText: string | undefined;
+    if (signed && vo.signedAt) {
+      const parsed = new Date(vo.signedAt);
+      signedAtText = Number.isNaN(parsed.getTime())
+        ? vo.signedAt
+        : parsed.toLocaleString('zh-CN', { hour12: false });
+    }
+    updateActiveApp((app) => ({
+      ...app,
+      custodySign: {
+        status: vo.status,
+        statusName: vo.statusName ?? undefined,
+        signInfoUuid: vo.signInfoUuid ?? undefined,
+        contractNo: vo.contractNo ?? undefined,
+        signedAt: vo.signedAt ?? undefined,
+        viewUrl: vo.viewUrl ?? undefined,
+        downloadUrl: vo.downloadUrl ?? undefined
+      },
+      isAgreementSigned: signed ? true : app.isAgreementSigned,
+      agreementSignedAt: signedAtText ?? app.agreementSignedAt
+    }));
+  };
+
+  /**
+   * 托管线上传营业执照（接口文档 §一，2026-12-29 接线）：multipart 真上传 + 服务端 OCR。
+   * draft 是支付页拼好的本地信息（fileName/fileSize/uploadedAt/previewUrl），这里补上服务端
+   * 返回的 fileUuid/ocr 写进主体记录；OCR 结果返回给弹窗展示、让用户核对识别质量。
+   * scbUuid 缺失（旧存档 / 老后端没返回）抛 CustodyScbUuidMissingError：服务端认不出这笔业务。
+   */
+  const handleUploadBusinessLicense = async (
+    file: File,
+    draft: CustodyLicenseFile
+  ): Promise<CustodyLicenseOcr> => {
+    if (custodyScbUuid === '') throw new CustodyScbUuidMissingError('上传营业执照');
+    const result = await uploadCustodyBusLicense(CUSTODY_ENDPOINTS.busLicense, {
+      file,
+      scbUuid: custodyScbUuid
+    });
+    updateActiveApp((prev) => ({
+      ...prev,
+      businessLicense: { ...draft, fileUuid: result.fileUuid, ocr: result.ocr }
+    }));
+    return result.ocr;
+  };
+
+  /**
+   * 托管线法大大签约（接口文档 §二，2026-12-29 接线）：init 幂等 —— 生成/复用《企业服务委托单》
+   * 并返回当前状态。auth/sign 是法大大一次性 H5 链接：这里**新窗口**打开（链接有时效、不落盘；
+   * 签署完回跳 biz 站，回到本页后 refreshCustodySignStatus 恢复状态）。其余分支（signed/party-b/
+   * failed）原样交回支付页弹窗展示。失败**抛错**：弹窗保持打开并展示中文原因，不标已签。
+   */
+  const handleSignAgreement = async (): Promise<CustodySignFlow> => {
+    if (custodyScbUuid === '') throw new CustodyScbUuidMissingError('签署');
+    const vo = await initCustodyAgreement(CUSTODY_ENDPOINTS.agreementInit, { scbUuid: custodyScbUuid });
+    persistCustodySignState(vo);
+    const flow = custodySignFlowOf(vo);
+    if (flow.action === 'auth' || flow.action === 'sign') {
+      // 新窗口打开法大大一次性 H5。不带 noopener：带了它 window.open 一律返回 null、
+      // 分不清「开成功」还是「被弹窗拦截」（同 openFillDetailsInNewTab 的踩坑记录）。
+      // 被拦（返回 null）才退回同页跳转，别让按钮变成没反应。
+      const url = flow.url ?? '';
+      const opened = window.open(url, '_blank');
+      if (opened) {
+        try {
+          opened.opener = null;
+        } catch {
+          /* 跨源（法大大）设不了 opener 引用就算了，签署方是受信站点 */
+        }
+      } else {
+        window.location.href = url;
+      }
+    }
+    return flow;
+  };
+
+  /**
+   * 查询签约状态（接口文档 §三）：支付页挂载 / 窗口聚焦 / 乙方盖章中轮询时调。
+   * 未发起过（status='0'）返回 null 不做动作；其余状态先落快照再按 flow 返回。
+   * 失败抛错：调用方决定静默吞掉（自动轮询）还是展示（手动刷新）。
+   */
+  const refreshCustodySignStatus = async (): Promise<CustodySignFlow | null> => {
+    if (custodyScbUuid === '') return null;
+    const vo = await getCustodyAgreementStatus(CUSTODY_ENDPOINTS.agreementStatus, {
+      scbUuid: custodyScbUuid
+    });
+    persistCustodySignState(vo);
+    if (vo.status === '0') return null;
+    return custodySignFlowOf(vo);
+  };
+
+  /** 首次生成（还没有托管单号）时弹手机号验证弹框；判据见 handleCustodyInfoSubmitGate 注释 */
+  const [showCustodyPhoneModal, setShowCustodyPhoneModal] = useState(false);
+  // 业务请求在途 / 失败原因，用 PhoneVerifyModal 的 busy / error props 交回弹框：
+  // 接口失败留在弹框里（注册线「失败留在弹框里、改验证码重试」同口径），用户原地重试
+  const [custodyVerifyBusy, setCustodyVerifyBusy] = useState(false);
+  const [custodyVerifyError, setCustodyVerifyError] = useState('');
+
+  /**
+   * 托管线第 1 步「生成托管方案与报价」的闸门（2026-12-28 接接口时改判据，复用注册线手机验证逻辑）：
+   * 与注册线的 modifyRecordId 判据同口径（SurveyStep.tsx:275-281）—— 本地已有委托单号就不弹框
+   * （改方案路径，手机号建单时验过、同一张单沿用）；托管单号在 custody_draft 里
+   * （runtime 带出为 custodyBusUnionId）：有单号 = 之前建过单，直接提交；
+   * 没单号 = 第一次，弹 PhoneVerifyModal（验证凭据随 custody-create 上送，规格 §2.1）。
    */
   const handleCustodyInfoSubmitGate = () => {
-    if (order.contactPhone !== '') {
-      handleCustodyInfoSubmit();
+    if (custodyBusUnionId !== '') {
+      void handleCustodyInfoSubmit();
       return;
     }
+    setCustodyVerifyError('');
     setShowCustodyPhoneModal(true);
   };
 
@@ -794,9 +1050,13 @@ export default function App() {
   };
 
   /**
-   * 作废一个主体：**仅本地**（产品确认，不调接口），已支付的不让作废，最后一个作废后
-   * 会自动补一个空白主体；同时清掉它的方案/申报表草稿。服务端那条委托单仍然存在 ——
-   * 本地丢弃不等于撤单。
+   * 作废一个主体：**仅本地**（产品确认，不调接口），已支付的不让作废；
+   * 同时清掉它的方案/申报表草稿。服务端那条委托单仍然存在 —— 本地丢弃不等于撤单。
+   *
+   * 作废掉的是**唯一**主体时（2026-12-30 用户要求）：不再自动补空白主体 ——
+   * 作废立即生效（存档写成空列表，等于「本地无数据」，刷新后旧主体不会复活），
+   * 同时弹与首访同款的「选择新增企业服务类型」确认框，选完类型才落盘新主体
+   *（复用 handleInitialServiceTypeChoice）。没选类型就关页面，下次进来还是弹框。
    */
   const handleDiscardApplication = (id: string) => {
     const target = findApplication(apps, id);
@@ -810,17 +1070,30 @@ export default function App() {
     // 托管主体另有一份 custody_draft 存档；注册主体删的是不存在的键，无副作用
     removeCustodyDraft(id);
     writeIntentRef.current.removed.add(id);
-    // 作废的正好是当前主体时会顺延到另一个主体 —— 只有这种情况下本标签页才改存档的 activeAppId；
-    // 作废别的（非当前）主体时，别的标签页正指着的那个主体不该被这次落盘拽走
-    if (result.state.activeAppId !== apps.activeAppId) writeIntentRef.current.takeActive = true;
     setRuntimes((prev) => {
       const next = { ...prev };
       delete next[id];
       return next;
     });
-    setApps(result.state);
     setNotice(`${target?.name ?? '该申请'}已作废（仅本地，服务端单据仍保留）`);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+
+    if (apps.applications.length === 1) {
+      // 作废的是唯一主体：内存里先垫一份注册线临时主体撑住渲染（与首访同款），再弹类型确认框。
+      // 作废**立即生效** —— 空列表写进存档（空列表在 parseApplicationsState 里等于「本地无数据」），
+      // 用户没选类型就关页面的话，下次进来照样落确认弹框，旧主体不会复活
+      writeIntentRef.current.takeActive = true;
+      const fresh = createApplication(Date.now(), 0);
+      setApps({ applications: [fresh], activeAppId: fresh.id });
+      writeApplicationsState(window.localStorage, { applications: [], activeAppId: '' });
+      setNeedsServiceTypeChoice(true);
+      return;
+    }
+
+    // 还有剩的主体：作废的正好是当前主体时会顺延到另一个主体 —— 只有这种情况下本标签页
+    // 才改存档的 activeAppId；作废别的（非当前）主体时，别的标签页正指着的那个主体不该被这次落盘拽走
+    if (result.state.activeAppId !== apps.activeAppId) writeIntentRef.current.takeActive = true;
+    setApps(result.state);
   };
 
   /* ---------------------------------------------------------------- 各步骤 */
@@ -1154,28 +1427,57 @@ export default function App() {
           <CustodyInfoStep
             key={`${activeApp.id}-custody-info`}
             custodyInfo={custodyInfo ?? INITIAL_CUSTODY_INFO}
-            onChange={(nextInfo) => updateRuntime((current) => ({ ...current, custodyInfo: nextInfo }))}
+            onChange={(nextInfo) => {
+              updateRuntime((current) => ({ ...current, custodyInfo: nextInfo }));
+              // 登记信息实时落盘（2026-12-28 用户反馈：刷新后数据丢了）：设计稿口径是「提交才落盘」，
+              // 但接口接线后提交要先过建单（后端未实现时必然失败、留在第一步），数据必须边填边存，
+              // 否则刷新必丢。tier / addons / busUnionId / scbUuid 沿用现有存档、只覆盖 info ——
+              // 单号只在 handleCustodyInfoSubmit 建单成功后写入，这里不碰
+              const existing = loadCustodyDraftFor(activeApp.id);
+              saveCustodyDraftFor(activeApp.id, {
+                info: nextInfo,
+                tier: existing?.tier ?? 'custody_worry_free_small',
+                addons: existing?.addons ?? [],
+                busUnionId: existing?.busUnionId ?? '',
+                scbUuid: existing?.scbUuid ?? '',
+              });
+            }}
             onSubmit={handleCustodyInfoSubmitGate}
             onDiscardCurrentService={
               order.status !== 'paid' ? () => handleDiscardApplication(activeApp.id) : undefined
             }
+            paid={isPaidOrder}
           />
         )}
 
-        {/* 托管线手机号验证弹框（复用注册线 PhoneVerifyModal）：只在第一次生成（主体还没有电话）时弹。
-            验证凭据（smsCodeId / smsValidCode）目前只过前端闸门 —— 服务端比对要等业务接口
-            phoneNumber 信封（docs/copreg-custody-api.md §3.6）；发短信仍走现有场景号。 */}
+        {/* 托管线手机号验证弹框（复用注册线 PhoneVerifyModal）：只在第一次生成（还没有托管单号）时弹。
+            验证凭据（smsCodeId / smsValidCode）随 custody-create 的 phoneNumber 信封上送服务端
+            （规格 docs/copreg-custody-api-spec.md §2.1）；发短信仍走现有场景号（规格 §2.7）。 */}
         {showCustodyPhoneModal && (
           <PhoneVerifyModal
             initialPhone={suggestedContactPhone(apps, activeApp.id, order.contactPhone)}
             submitLabel="验证并生成托管方案"
-            busy={false}
-            error=""
+            busy={custodyVerifyBusy}
+            error={custodyVerifyError}
             onVerified={(verification) => {
-              setShowCustodyPhoneModal(false);
-              handleCustodyInfoSubmit(verification.mobile);
+              // 不先关弹框：接口链路成功才关；失败留在弹框里展示原因、原地重试
+              //（2026-12-28 用户要求，注册线「失败留在弹框里、改验证码重试」同口径 ——
+              // PhoneVerifyModal 本身不发业务请求，busy / error 就是留给调用方交回状态的）
+              setCustodyVerifyBusy(true);
+              setCustodyVerifyError('');
+              void handleCustodyInfoSubmit(verification).then((reason) => {
+                setCustodyVerifyBusy(false);
+                if (reason === '') {
+                  setShowCustodyPhoneModal(false);
+                } else {
+                  setCustodyVerifyError(reason);
+                }
+              });
             }}
-            onClose={() => setShowCustodyPhoneModal(false)}
+            onClose={() => {
+              setShowCustodyPhoneModal(false);
+              setCustodyVerifyError('');
+            }}
           />
         )}
 
@@ -1216,6 +1518,7 @@ export default function App() {
             key={`${activeApp.id}-custody-proposal`}
             custodyInfo={custodyInfo ?? INITIAL_CUSTODY_INFO}
             plan={plan}
+            locked={paidView}
             onUpdatePlan={(newPlan) => {
               updateRuntime((current) => ({
                 ...current,
@@ -1231,17 +1534,37 @@ export default function App() {
                 addons: newPlan.items
                   .filter((it) => CUSTODY_ASSIST_ADDONS.some((addon) => addon.id === it.id))
                   .map((it) => it.id),
+                // 单号随存档走（第 1 步建单时定的）：切档/改加购不换单号
+                busUnionId: custodyBusUnionId,
+                // scbUuid 同理：上传执照/签约的标识也是建单时定的
+                scbUuid: custodyScbUuid,
               });
               updateActiveApp((app) => ({
                 ...app,
                 order: { ...app.order, amount: newPlan.finalPrice, tierName: newPlan.tierName },
               }));
             }}
-            onProceed={() => {
+            onProceed={async () => {
               // 登记信息里的联系电话带上订单（支付页「经办联系电话」默认值；设计稿同口径）
               const phone = (custodyInfo ?? INITIAL_CUSTODY_INFO).contactPhone;
               if (phone) {
                 updateRuntime((current) => ({ ...current, order: { ...current.order, contactPhone: phone } }));
+              }
+              // 进支付页前重发一次（2026-12-28 用户拍板方案 B）：方案页能切档位 / 勾加购，
+              // 但这些改动此前只落本地 custody_draft，后端 var2 快照还是第 1 步提交那份。
+              // 用同一单号重发 open-info（规格 §2.2「改方案重发」），让后端存的选择与支付时
+              // 传的 payAmount 一致，否则服务端按单号复核价目会判不一致。
+              // 尽力而为：失败不拦着进支付页（金额的权威复核在服务端下单时做），只提示。
+              if (custodyBusUnionId !== '') {
+                try {
+                  await saveCustodyOpenInfo(CUSTODY_ENDPOINTS.openInfo, {
+                    busUnionId: custodyBusUnionId,
+                    custodyInfo: custodyInfo ?? INITIAL_CUSTODY_INFO,
+                    plan
+                  });
+                } catch (err) {
+                  setNotice(err instanceof Error ? err.message : '托管方案同步失败，支付金额以后端复核为准');
+                }
               }
               handleProposalProceed();
             }}
@@ -1261,9 +1584,17 @@ export default function App() {
             appId={activeApp.id}
             serviceType={activeApp.serviceType ?? 'registration'}
             custodyInfo={custodyInfo}
+            // 托管线「上传营业执照」步骤（设计稿 17765b3）：2026-12-29 起真上传 + OCR，
+            // fileUuid/ocr 由 handleUploadBusinessLicense 写进主体记录（mergeApplicationsWrite 落盘）
+            businessLicense={activeApp.businessLicense}
+            custodySign={activeApp.serviceType === 'custody' ? activeApp.custodySign : undefined}
+            // hero「订单编号」卡托管线显示开户单编号（托管查单不回传 orderNo，2026-12-29 用户要求）
+            custodyScbUuid={activeApp.serviceType === 'custody' ? custodyScbUuid : undefined}
+            onUploadBusinessLicense={handleUploadBusinessLicense}
             plan={plan}
             order={order}
-            busUnionId={planRecord?.recordId ?? ''}
+            // 注册线单号在 plan_record；托管线单号在 custody_draft（runtime 带出），支付下单/查单靠它
+            busUnionId={activeApp.serviceType === 'custody' ? custodyBusUnionId : (planRecord?.recordId ?? '')}
             shareUserUuid={planRecord?.shareUserUuid ?? ''}
             isDetailsSubmitted={isDetailsSubmitted}
             isAgreementSigned={activeApp.isAgreementSigned === true}
@@ -1278,6 +1609,7 @@ export default function App() {
             onPaymentSuccess={handlePaymentSuccess}
             onProceedToFillDetails={handleProceedToFillDetails}
             onSignAgreement={handleSignAgreement}
+            onRefreshSignStatus={refreshCustodySignStatus}
             onEditCustodyInfo={() => {
               setCurrentStep('survey');
               window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1343,6 +1675,13 @@ export default function App() {
         )}
       </main>
 
+      {/* 首访（本地没有主体列表）：先弹框确定第一个主体的服务类型再落盘（2026-12-30 用户要求）。
+          复用顶栏「新增企业」的类型选择弹窗（ServiceTypeChoiceModal），但**不可关闭** ——
+          不选就没法继续；临时主体只在内存里，刷新、重开都还会再弹。 */}
+      {needsServiceTypeChoice && (
+        <ServiceTypeChoiceModal onSelect={handleInitialServiceTypeChoice} />
+      )}
+
       {/*
         服务端把这条主体删了：不可取消的提示 —— 用户点「重新提交」才重开一份申请。
         不给他「留在原地」的选项：那个单号在服务端已经不存在，点什么都会被拒。
@@ -1381,7 +1720,7 @@ export default function App() {
 
       {/* 跨页提示（方案接口失败、主体上限、作废结果等），样式与问卷页的 toast 一致 */}
       {notice && (
-        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 max-w-[92vw] px-4 py-2 rounded-full bg-slate-900 text-white text-xs font-semibold shadow-xl text-center">
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[80] max-w-[92vw] px-4 py-2 rounded-full bg-slate-900 text-white text-xs font-semibold shadow-xl text-center">
           {notice}
         </div>
       )}

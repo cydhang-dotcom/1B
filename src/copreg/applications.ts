@@ -16,7 +16,10 @@
  *
  * 业务规则（产品确认过）：
  *   - **最多 5 个主体**，到顶后新增被拒；
- *   - **作废仅本地**（不调接口）：未支付才能作废，最后一个主体作废后自动补一个空白主体；
+ *   - **作废仅本地**（不调接口）：未支付才能作废；作废掉**唯一**主体时 App 不走补位 ——
+ *     立即把空列表写进存档（等于「本地无数据」）并弹「选择新增企业服务类型」确认框，
+ *     选完类型才落盘新主体（2026-12-30 用户要求，见 App.tsx 的 handleDiscardApplication）；
+ *     `discardApplication` 本身仍按纯函数口径补空白主体兜底；
  *   - 主体之间**不关联支付状态**，各自一份订单摘要；
  *   - 名称可自定义，默认由诊断给的企业名称 / 申报表名称 / 企业描述派生；
  *   - 申报资料按 `busUnionId`（各自的 recordId）分别提交，与本模块无关。
@@ -30,7 +33,7 @@
  */
 
 import { progressRouteOf, STEP_ORDER } from './stepRoute';
-import type { ProcessStep, EnterpriseServiceType } from './types';
+import type { ProcessStep, EnterpriseServiceType, CustodyLicenseFile, CustodyLicenseOcr, CustodySignState } from './types';
 
 /* ------------------------------------------------------------------ 常量 */
 
@@ -103,6 +106,17 @@ export interface ApplicationRecord {
   isAgreementSigned?: boolean;
   /** 签署协议的时间串（仅托管线；设计稿口径 toLocaleString('zh-CN')） */
   agreementSignedAt?: string;
+  /**
+   * 企业托管「上传营业执照」步骤上传的执照文件（设计稿 17765b3；仅托管线）。
+   * fileName/previewUrl 是本地展示与预览（dataURL 截断到 360000 字符防溢出）；
+   * fileUuid/ocr 来自服务端上传接口（2026-12-29 起真上传 + OCR 识别落库）。
+   */
+  businessLicense?: CustodyLicenseFile;
+  /**
+   * 法大大签约状态快照（仅托管线；2026-12-29 起替换原「本地假签约」）。
+   * isAgreementSigned 仍保留：status='30'（双方签完）时置 true，顶栏徽标/清单读它。
+   */
+  custodySign?: CustodySignState;
 }
 
 export interface ApplicationsState {
@@ -146,6 +160,54 @@ const orderOf = (value: unknown): ApplicationOrderSummary => {
   };
 };
 
+/** OCR 工商信息归一：不是对象当没识别过；关键字段全空也当没识别过（老存档、坏存档） */
+const custodyOcrOf = (value: unknown): CustodyLicenseOcr | undefined => {
+  if (!isRecord(value)) return undefined;
+  const ocr: CustodyLicenseOcr = {
+    companyName: textOf(value.companyName),
+    creditCode: textOf(value.creditCode),
+    companyType: textOf(value.companyType),
+    legalRepName: textOf(value.legalRepName),
+    regAddress: textOf(value.regAddress),
+    establishDate: textOf(value.establishDate),
+    validPeriod: textOf(value.validPeriod),
+    capital: textOf(value.capital),
+    business: textOf(value.business)
+  };
+  return ocr.companyName !== '' || ocr.creditCode !== '' || ocr.legalRepName !== '' ? ocr : undefined;
+};
+
+/** 营业执照存档归一：不是对象 / 没有文件名就当没传过（老存档、坏存档） */
+const custodyLicenseOf = (value: unknown): CustodyLicenseFile | undefined => {
+  if (!isRecord(value)) return undefined;
+  const fileName = textOf(value.fileName);
+  if (fileName === '') return undefined;
+  return {
+    fileName,
+    fileSize: textOf(value.fileSize),
+    uploadedAt: textOf(value.uploadedAt),
+    previewUrl: textOf(value.previewUrl) || undefined,
+    fileUuid: textOf(value.fileUuid) || undefined,
+    ocr: custodyOcrOf(value.ocr)
+  };
+};
+
+/** 签约状态快照归一：不是对象 / 没有状态就当没发起过（老存档、坏存档） */
+const custodySignOf = (value: unknown): CustodySignState | undefined => {
+  if (!isRecord(value)) return undefined;
+  const status = textOf(value.status);
+  if (status === '') return undefined;
+  return {
+    status,
+    statusName: textOf(value.statusName) || undefined,
+    signInfoUuid: textOf(value.signInfoUuid) || undefined,
+    contractNo: textOf(value.contractNo) || undefined,
+    signedAt: textOf(value.signedAt) || undefined,
+    viewUrl: textOf(value.viewUrl) || undefined,
+    downloadUrl: textOf(value.downloadUrl) || undefined
+  };
+};
+
 /** 一个主体记录；id 为空串就不认（没有 id 就没法定位它的存档） */
 export const parseApplication = (value: unknown, now: number): ApplicationRecord | null => {
   if (!isRecord(value)) return null;
@@ -169,6 +231,8 @@ export const parseApplication = (value: unknown, now: number): ApplicationRecord
     isDetailsSubmitted: value.isDetailsSubmitted === true,
     isAgreementSigned: value.isAgreementSigned === true ? true : undefined,
     agreementSignedAt: textOf(value.agreementSignedAt) || undefined,
+    businessLicense: custodyLicenseOf(value.businessLicense),
+    custodySign: custodySignOf(value.custodySign),
   };
 };
 
@@ -335,6 +399,8 @@ export type DiscardApplicationResult =
  *   - **已支付不能作废**（服务端那笔单还在，本地删了只会让人找不到自己的申请）；
  *   - 删的正好是当前主体 → 切到剩下的第一个；
  *   - 删到最后一个 → 补一个空白主体，列表永远不为空。
+ *     注意：App 已在外面把**唯一主体**的情况拦去弹「选择新增企业服务类型」确认框了
+ *     （2026-12-30，见 App.tsx 的 handleDiscardApplication）—— 这里的补位只是纯函数兜底。
  */
 export const discardApplication = (
   state: ApplicationsState,

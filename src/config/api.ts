@@ -164,6 +164,52 @@ export const OPEN_INFO_PATH =
   import.meta.env.VITE_OPEN_INFO_PATH || '/xcx/yqt-co/subscribe/open-info';
 
 /**
+ * 企业托管线 —— 建委托单（2026-12 新增，规格 docs/copreg-custody-api-spec.md §2.1）：
+ *   POST {DOC_HOST}/xcx/yqt-co/subscribe/custody-create
+ *   body { custodyInfo（登记 13 字段）, tier, addons?, phoneNumber? {mobile, smsCodeId, smsValidCode}, shareUserUuid? }
+ *   响应 { busUnionId, scbUuid } —— busUnionId 是托管单号（wx-pay 下单/查单用它）；
+ *   scbUuid 是开户单 uuid（上传执照、法大大签约等接口用它做标识，见 custody-license-sign-api 文档）。
+ *   二者不混用（2026-12-29 接口文档明确）。
+ * v1 允许不带 phoneNumber（前端闸门验证、暂不送服务端比对），要不要强制后端定（规格 §5.7）。
+ */
+export const CUSTODY_CREATE_PATH =
+  import.meta.env.VITE_CUSTODY_CREATE_PATH || '/xcx/yqt-co/subscribe/custody-create';
+
+/**
+ * 企业托管线 —— 上传营业执照 + OCR 解析（2026-12-29 新增，接口文档 copreg-custody-license-sign-api.md §一）：
+ *   POST {FILE_UPLOAD_HOST}/zuul/v1/xcx/yqt-co/subscribe/custody/bus-license（multipart/form-data）
+ *   Form { file（营业执照图片，仅 jpg/jpeg/png、≤10MB）, scbUuid（传了才把 OCR 结果落库） }
+ *   响应 CustodyBusLicenseDto { fileUuid, fileName, success, companyName, creditCode, legalRepName, ... }
+ *   OCR 失败直接 400 中文原因（reasons[0].message），前端原样展示。
+ *
+ * ★ 与其他托管接口（挂 DOC_HOST、/v1 前缀）不同：这是 multipart 文件上传，走 zuul 网关，前缀是
+ *   {站点根}/zuul/v1/…（同申报资料附件上传 FILE_UPLOAD_*）。host 用 FILE_UPLOAD_HOST（zuul 上传
+ *   网关站点根、不带 /v1），path 自带 zuul/v1；各环境它与 DOC_HOST 同域，只是前缀不同。
+ */
+export const CUSTODY_BUS_LICENSE_PATH =
+  import.meta.env.VITE_CUSTODY_BUS_LICENSE_PATH || '/zuul/v1/xcx/yqt-co/subscribe/custody/bus-license';
+
+/**
+ * 企业托管线 —— 发起/获取《企业服务委托单》法大大签署（2026-12-29 新增，接口文档 §二）：
+ *   POST {DOC_HOST}/xcx/yqt-co/subscribe/custody-agreement/init
+ *   body { scbUuid }；响应 CustodyAgreementStatusVo { status, statusName, needAuth, authUrl, signUrl, signed, ... }
+ * **幂等**：复用已有记录、失败/作废自动重发；前置校验（已支付/已传执照/OCR 落库/有方案）不过返回 400 中文原因。
+ * authUrl/signUrl 是法大大一次性 H5 链接（实名/甲方签署），前端同页跳转、不落盘。
+ * （原 CUSTODY_AGREEMENT_PATH 本地假签约已删除，由法大大接口取代。）
+ */
+export const CUSTODY_AGREEMENT_INIT_PATH =
+  import.meta.env.VITE_CUSTODY_AGREEMENT_INIT_PATH || '/xcx/yqt-co/subscribe/custody-agreement/init';
+
+/**
+ * 企业托管线 —— 查询法大大签约状态（接口文档 §三）：
+ *   GET {DOC_HOST}/xcx/yqt-co/subscribe/custody-agreement/status?scbUuid={开户单 uuid}
+ *   响应同 init 的 CustodyAgreementStatusVo；未发起过 status='0'。
+ * 供支付页轮询与法大大 H5 回跳后的状态恢复（status='20' 时服务端会兜底核对乙方自动签结果）。
+ */
+export const CUSTODY_AGREEMENT_STATUS_PATH =
+  import.meta.env.VITE_CUSTODY_AGREEMENT_STATUS_PATH || '/xcx/yqt-co/subscribe/custody-agreement/status';
+
+/**
  * 第 5 步（#fill-details）的**经办人信息读取**：
  *   GET {DOC_HOST}/xcx/yqt-co/subscribe/handler?busUnionId={委托单号}
  *   返回 { handName, handIdNumber }

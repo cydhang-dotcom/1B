@@ -15,16 +15,17 @@
   → ③ POST wx-pay/open-acc/pay             下单出码（serviceType=custody【新增参数】）
   → ④ GET  wx-pay/open-acc/query/pay       轮询查单（请求不变，响应回显 serviceType【新增】）
 签约
-  → ⑤ POST subscribe/custody-agreement     签约状态落服务端【新增接口】
+  → ⑤ 法大大线上签署（2026-12-29 起取代本条）：init/status 见 copreg-custody-license-sign-api.md
 服务侧查看
   → ⑥ GET  subscribe/{scbUuid}[?code=]     请求不变，响应加 serviceType【新增】
 手机号验证（发短信那一步）
   → ⑦ GET  {SMS_HOST}/v1/sy/sms/send_sms   不变；托管场景号取值【可选】
 ```
 
-**前端现状**：以上目前全本地实现（`custody_draft` 存档 + 模拟支付 + 本地签约 + 前端验证闸门）。本文是后端实现口径，
-前端接线在后续版本做；接线后的调用点预计在 `App.tsx`（handleCustodyInfoSubmit / handleSignAgreement）与
-`AgreementAndPaymentStep.tsx` 托管分支。
+**前端现状**：①②③④ 已接线（2026-12-28）；签约已升级为法大大线上签署（2026-12-29，接口文档
+`copreg-custody-license-sign-api.md`，§2.5 作废）；⑦ 手机号验证闸门仍走注册线现有场景号。
+前端调用点在 `App.tsx`（handleCustodyInfoSubmit / handleUploadBusinessLicense / handleSignAgreement /
+refreshCustodySignStatus）与 `AgreementAndPaymentStep.tsx` 托管分支。
 
 ## 2. 逐接口规格
 
@@ -79,15 +80,19 @@
 - 请求不变；响应加 `serviceType` 回显【新增，可选】（前端本地存档已分流，回显主要供排查）。
 - `status` 口径不变（`'1'` 已支付）。
 
-### 2.5 签约保存【新增接口】
+### 2.5 签约保存【已作废，2026-12-29】
 
-`POST {DOC_HOST}/xcx/yqt-co/subscribe/custody-agreement`
+> 本条的本地假签约口径已被法大大线上签署取代（`copreg-custody-license-sign-api.md`：
+> `POST subscribe/custody-agreement/init` 幂等发起 + `GET subscribe/custody-agreement/status` 查询，
+> 前置校验要求已支付、执照已上传且 OCR 落库）。前端旧封装 `signCustodyAgreement` 与
+> `VITE_CUSTODY_AGREEMENT_PATH` 已删除。以下内容仅存档：
 
-- **时机**：托管支付页「确认并签署服务协议」之后（现状前端模拟签署，接真后改调这里）。
-- **请求**：`{ busUnionId, agreementVersion, signedAt }`——`agreementVersion` 为协议文本版本号（前端常量，接线时补）；
-  `signedAt` 前端时钟 ISO 串，服务端要不要改用服务端时间后端定（§5）。
-- **响应**：`{ signed: true, signedAt }` 或按族内状态约定；**幂等**：重复签署返回已有记录、不报错。
-- **范围外**：要法律效力的电子签（实名 + 签章）是另一个第三方对接，不在本规格（分析文档 §3.5）。
+~~`POST {DOC_HOST}/xcx/yqt-co/subscribe/custody-agreement`~~
+
+- ~~**时机**：托管支付页「确认并签署服务协议」之后。~~
+- ~~**请求**：`{ busUnionId, agreementVersion, signedAt }`。~~
+- ~~**响应**：`{ signed: true, signedAt }`；**幂等**。~~
+- ~~**范围外**：要法律效力的电子签是另一个第三方对接。~~ ← 现已落地（法大大）。
 
 ### 2.6 服务侧查看【现有接口，响应加字段】
 

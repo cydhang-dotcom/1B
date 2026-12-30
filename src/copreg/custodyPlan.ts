@@ -310,14 +310,20 @@ const CUSTODY_TAX_TYPES: CustodyTaxType[] = ['小规模纳税人', '一般纳税
 export const custodyDraftKey = (appId: string): string => `1b_copreg_app:${appId}:custody_draft`;
 
 /**
- * 托管存档：登记信息 + 选中的档位 + 自选服务 id。
- * 注册线的草稿在 planDraft.ts（问卷 + 诊断报告 + 委托凭据）；托管线没有后端接口，
- * 方案由这份存档现算，所以只落这三样。
+ * 托管存档：登记信息 + 选中的档位 + 自选服务 id + 托管单号。
+ * 注册线的草稿在 planDraft.ts（问卷 + 诊断报告 + 委托凭据）；托管方案由这份存档现算。
+ * 单号来自 custody-create 接口（规格 docs/copreg-custody-api-spec.md §2.1），随存档一起落：
+ * busUnionId 挂支付下单/查单；scbUuid（2026-12-29 接口文档新增）挂上传执照/法大大签约等接口。
+ * 改方案重发时带同一单号（规格 §2.2）。
  */
 export interface CustodyDraft {
   info: CustodyInfoData;
   tier: CustodyTier;
   addons: string[];
+  /** 托管单号（custody-create 返回）；缺省/空串 = 还没建单 */
+  busUnionId?: string;
+  /** 开户单 uuid（custody-create 返回）；上传执照、发起/查询签约用它做标识；老存档没有 = 空串 */
+  scbUuid?: string;
 }
 
 const textOf = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
@@ -367,7 +373,13 @@ export const loadCustodyDraftFor = (appId: string): CustodyDraft | null => {
             typeof item === 'string' && CUSTODY_ASSIST_ADDONS.some((addon) => addon.id === item)
         )
       : [];
-    return { info: custodyInfoOf(source.info), tier, addons };
+    return {
+      info: custodyInfoOf(source.info),
+      tier,
+      addons,
+      busUnionId: textOf(source.busUnionId),
+      scbUuid: textOf(source.scbUuid)
+    };
   } catch {
     return null;
   }

@@ -29,6 +29,8 @@ interface CustodyProposalStepProps {
   onProceed: () => void;
   onBack: () => void;
   onDiscardCurrentService?: () => void;
+  /** 已支付（App 传 paidView）时锁定套餐：档位/税务/加购都不可再切换（与注册线 ProposalStep 的 locked 对齐） */
+  locked?: boolean;
 }
 
 type CustodyTierKey = 'custody_zero' | 'custody_worry_free_small' | 'custody_worry_free_general';
@@ -39,7 +41,8 @@ export const CustodyProposalStep: React.FC<CustodyProposalStepProps> = ({
   onUpdatePlan,
   onProceed,
   onBack,
-  onDiscardCurrentService
+  onDiscardCurrentService,
+  locked = false
 }) => {
   const defaultWorryFreeTax: 'small' | 'general' =
     plan.selectedTier === 'custody_worry_free_general'
@@ -102,11 +105,13 @@ export const CustodyProposalStep: React.FC<CustodyProposalStepProps> = ({
   };
 
   const handleSelectFamily = (family: 'zero' | 'worry_free') => {
+    if (locked) return; // 已支付锁定套餐：不再切换档位
     setPackageFamily(family);
     syncPlan(family, worryFreeTax, selectedAddons);
   };
 
   const handleSelectWorryFreeTax = (tax: 'small' | 'general', e?: React.MouseEvent) => {
+    if (locked) return;
     if (e) e.stopPropagation();
     setWorryFreeTax(tax);
     setPackageFamily('worry_free');
@@ -114,6 +119,7 @@ export const CustodyProposalStep: React.FC<CustodyProposalStepProps> = ({
   };
 
   const handleToggleAddon = (addonId: string) => {
+    if (locked) return; // 已支付锁定：加购也不可改
     const nextAddons = selectedAddons.includes(addonId)
       ? selectedAddons.filter((id) => id !== addonId)
       : [...selectedAddons, addonId];
@@ -245,7 +251,9 @@ export const CustodyProposalStep: React.FC<CustodyProposalStepProps> = ({
                 选择企业托管套餐
               </h2>
             </div>
-            <span className="text-xs text-slate-400 hidden sm:inline">点击卡片切换方案 · 费用清单实时联动</span>
+            <span className="text-xs text-slate-400 hidden sm:inline">
+              {locked ? '服务已开通，套餐已锁定' : '点击卡片切换方案 · 费用清单实时联动'}
+            </span>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
@@ -253,7 +261,9 @@ export const CustodyProposalStep: React.FC<CustodyProposalStepProps> = ({
             <div
               id="tier-card-custody-zero"
               onClick={() => handleSelectFamily('zero')}
-              className={`p-5 rounded-xl cursor-pointer transition-colors flex flex-col justify-between ${
+              className={`p-5 rounded-xl transition-colors flex flex-col justify-between ${
+                locked ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
+              } ${
                 packageFamily === 'zero'
                   ? 'border border-[#36B39E] bg-[#F8FCFB]'
                   : 'border border-slate-200/80 bg-white hover:border-slate-300'
@@ -345,7 +355,9 @@ export const CustodyProposalStep: React.FC<CustodyProposalStepProps> = ({
             <div
               id="tier-card-custody-worry-free"
               onClick={() => handleSelectFamily('worry_free')}
-              className={`p-5 rounded-xl cursor-pointer transition-colors flex flex-col justify-between ${
+              className={`p-5 rounded-xl transition-colors flex flex-col justify-between ${
+                locked ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
+              } ${
                 packageFamily === 'worry_free'
                   ? 'border border-[#36B39E] bg-[#F8FCFB]'
                   : 'border border-slate-200/80 bg-white hover:border-slate-300'

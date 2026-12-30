@@ -64,8 +64,17 @@ export type PayClientOptions = {
 export type CreateOrderPayload = {
   /** 支付金额（元）。与页面上显示的实付金额同一个数：`plan.finalPrice` */
   payAmount: number;
-  /** 业务关联 id：第 1 步生成方案时返回的委托单号（本地存档 `1b_copreg_plan_record`） */
+  /**
+   * 业务关联 id：注册线是第 1 步生成方案时返回的委托单号（本地存档 `1b_copreg_plan_record`）；
+   * 托管线是 custody-create 返回的 busUnionId（本地存档 `custody_draft`，规格 §2.1）
+   */
   busUnionId: string;
+  /**
+   * 服务线（2026-12 新增，规格 docs/copreg-custody-api-spec.md §2.3）：服务端据此走托管价目
+   * 复核与托管服务群分流。**缺省不带**这个字段（undefined 被 JSON.stringify 丢弃），
+   * 注册线报文一字不变；payment 模块不 import copreg 类型，这里用字面量。
+   */
+  serviceType?: 'registration' | 'custody';
 };
 
 export type PayClient = {

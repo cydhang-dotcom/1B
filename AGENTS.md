@@ -66,7 +66,7 @@ git -C /Users/yjj/github-repo/copreg pull --ff-only
 - **支付成功页的「申报资料填报」开新标签页 + 步骤登记上限**（`AgreementAndPaymentStep.tsx` / `stepRoute.ts`）：目标地址带 `?open=fill-details` 显式意图（付过款才认、用过就抹），因为新标签页只看本地证据、不认 hash；`fill_details` / `progress` 都是**会话级浏览位置、不落盘**（`MAX_PERSISTED_STEP = 'payment'`），第 5 步只能从支付成功页进、刷新回到支付页 —— 设计稿是同页跳转且可任意停留。
 - **服务人员只读查看页 `copreg-view.html`**（本项目独有，设计稿没有）：按开户单编号 `scbUuid` 调 `GET {DOC_HOST}/xcx/yqt-co/subscribe/{scbUuid}[?code=]`（地址与凭据口径照 www 站 `static/js/page-display.js`），从响应的 `openAccApply.var2` 取客户提交的申报表，只读渲染「05 确认提交」那一章。**不碰 localStorage、不参与步骤路由**；查询码一次性，所以读请求走单次闸门（`registration/onceGate.ts`）且读到的内容存进 **sessionStorage 会话内快照**（`registration/snapshotStore.ts`）供刷新用。见 `docs/copreg-service-view.md`。
 - **校验脚本**：`scripts/check-*.ts`、`.mcp-work/verify-*.mjs` 全是本项目独有（设计稿没有测试）。
-- **企业托管线**（2026-12 新增，按设计稿对齐）：与注册线并行的第二条业务线（`serviceType: 'custody'`），入口在顶栏右侧独立按钮「新增企业」→ 类型选择弹窗选「企业托管」（2026-12-25 用户要求与设计稿一致；早先「下拉底部第二个按钮、不做弹窗」的偏离方案已撤）；无后端，登记信息与方案落 `custody_draft` 存档，支付与签约按设计稿口径是前端模拟。详见 `docs/copreg-custody.md`。
+- **企业托管线**（2026-12 新增，按设计稿对齐）：与注册线并行的第二条业务线（`serviceType: 'custody'`），入口在顶栏右侧独立按钮「新增企业」→ 类型选择弹窗选「企业托管」（2026-12-25 用户要求与设计稿一致；早先「下拉底部第二个按钮、不做弹窗」的偏离方案已撤）；2026-12-28 起按 `docs/copreg-custody-api-spec.md` 接入后端接口（custody-create 建单 / open-info 申报资料 / 微信 Native 扫码支付带 serviceType / custody-agreement 签约幂等），登记信息与托管单号落 `custody_draft` 存档；银行对公页签是登记口径（确认后不标已支付，2026-12-28 用户拍板）。详见 `docs/copreg-custody.md`。
 - 价目表已按设计稿对齐（2026-09-29，见 `git-change.md`）。
 
 ## 2. 常用命令
@@ -76,7 +76,7 @@ npm run dev            # 本机预览：http://127.0.0.1:5173/1B/copreg.html
 npm run lint           # tsc --noEmit（没开 strict，见 §3）
 npm run build          # 构建 dist-www/（base /OneBiz/）
 npm run build:biz      # 构建 dist-biz/（base /）
-npm run check:entry    # 用 vite SSR 把真实 App 树渲染一遍，验证首屏落点 / 渲染结果（当前 83 项）
+npm run check:entry    # 用 vite SSR 把真实 App 树渲染一遍，验证首屏落点 / 渲染结果（当前 87 项）
 npx tsx scripts/check-xxx.ts   # 单个纯逻辑自检（无需构建）
 node .mcp-work/verify-xxx.mjs  # 单个真机验证（无头 Chrome，需要 dev server 在跑）
 npm run deploy         # 构建并上传（生产发布请让用户确认）
@@ -88,7 +88,7 @@ npm run deploy         # 构建并上传（生产发布请让用户确认）
 - **每个功能都带自检**，三层：
   1. 纯逻辑抽到不依赖 DOM / `import.meta.env` 的模块（否则 `npx tsx scripts/…` 会崩），配 `scripts/check-*.ts`（当前 27 个）；
   2. 涉及真实组件渲染/落点的，加 `scripts/check-copreg-entry.tsx` 的断言（`npm run check:entry`）；
-  3. 涉及真实浏览器行为（点击、渲染像素、localStorage 串场）的，写 `.mcp-work/verify-*.mjs`（无头 Chrome + 独立 browser context；当前 40 个，**目录被 gitignore**）。
+  3. 涉及真实浏览器行为（点击、渲染像素、localStorage 串场）的，写 `.mcp-work/verify-*.mjs`（无头 Chrome + 独立 browser context；当前 41 个，**目录被 gitignore**）。
 - **改文案/价目/超时这类"口径"必须同步改断言**：如 `check-price-table.ts`、`check-plan-timeout.ts`、`check-address-nature-hints.ts`、`.mcp-work/verify-price-table.mjs`。
 - **⚠️ 不要每改一次代码就跑验证脚本**（2026-10-08 用户明确要求）：上面那三层自检是「口径的台账 + 需要时能复现」用的，**不是每次改动的必过关卡**。
   - 日常改完最多跑一下 `npm run lint`（`tsc --noEmit`，几秒）确认没写坏类型；`npm run check:entry`、`scripts/check-*.ts`、`.mcp-work/verify-*.mjs` **按需**跑 —— 改到哪一层、只跑那一层里**直接相关的那一两个**，或者等发版前 / 用户开口时再整套跑。

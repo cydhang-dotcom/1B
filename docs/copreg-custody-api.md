@@ -89,14 +89,18 @@ taxpayerType / socialSecurityStatus / housingFundStatus）原样装进去即可�
   金额仍前端传 + 按单号复核（注册线口径不变，含「一次点击只许发一次、失败不自动重试」的去重约定）。
 - 查单响应可加 `serviceType` 回显（前端本地存档已分流，非必须）。
 
-### 3.5 签约 —— 注册线无对应，必须新增
+### 3.5 签约 —— 注册线无对应，必须新增【已落地：法大大，2026-12-29】
 
-注册线没有签约环节，托管的《企业服务委托单》签署目前是前端模拟（`isAgreementSigned` /
-`agreementSignedAt` 落本地主体记录）。上线二选一：
+注册线没有签约环节，托管的《企业服务委托单》签署早期是前端模拟（`isAgreementSigned` /
+`agreementSignedAt` 落本地主体记录）。当时上线二选一：
 
-- **最小实现（推荐一期）**：签约保存接口，如 `POST {DOC_HOST}/xcx/yqt-co/subscribe/custody-agreement`，
-  body `{ busUnionId, agreementVersion, signedAt }`；服务端记签署状态，顶栏徽标 / 支付页读服务端状态。
+- ~~**最小实现（推荐一期）**：签约保存接口，如 `POST {DOC_HOST}/xcx/yqt-co/subscribe/custody-agreement`，
+  body `{ busUnionId, agreementVersion, signedAt }`；服务端记签署状态，顶栏徽标 / 支付页读服务端状态。~~
 - **要法律效力**：接电子签服务（实名 + 电子签章），属新增第三方对接，不在复用面内。
+
+**后续**：已选电子签路线 —— 法大大线上签署（企业实名 + 甲方签署 + 乙方自动盖章），接口契约见
+`copreg-custody-license-sign-api.md`（init/status/回调），前端接线与本地存档口径见
+`docs/copreg-custody.md` §3；同日营业执照改为真上传 + 服务端 OCR（bus-license 接口）。
 
 ### 3.6 短信验证 —— 复用，建议加
 

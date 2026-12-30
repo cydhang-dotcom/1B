@@ -715,7 +715,7 @@ export const RegistrationDetailsStep: React.FC<RegistrationDetailsStepProps> = (
     <div className="pb-32">
       {/* Toast Notification */}
       {toastMsg && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 bg-[#0F172A] text-white text-xs font-semibold px-5 py-2.5 rounded-full shadow-xl flex items-center gap-2 animate-in fade-in zoom-in-95 duration-200">
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[80] bg-[#0F172A] text-white text-xs font-semibold px-5 py-2.5 rounded-full shadow-xl flex items-center gap-2 animate-in fade-in zoom-in-95 duration-200">
           <CheckCircle2 className="w-4 h-4 text-[#36B39E]" />
           <span>{toastMsg}</span>
         </div>

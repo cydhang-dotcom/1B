@@ -71,8 +71,9 @@ const ENDPOINTS = {
 };
 
 /**
- * 下单被拒后的补救：按业务关联 id 查一次订单状态。
- * 已支付返回快照；没付、查不动、或请求被取消都返回 null（调用方据此照常报下单那一刻的错误）。
+ * 按业务关联 id 查一次订单状态，两个用途：下单前预查（已支付就不再创建微信订单）、
+ * 下单被拒后的补救。已支付返回快照；没付、查不动、或请求被取消都返回 null
+ * （调用方据此照常走原流程：预查时照常下单、补救时报下单那一刻的错误）。
  */
 const queryPaidSnapshot = async (
   client: PayClient,
@@ -121,10 +122,18 @@ export function useWechatNativePay(options: { autoQuery?: boolean } = {}): UseWe
       busUnionIdRef.current = payload.busUnionId;
 
       /**
-       * 下单被拒**不一定**是失败：更常见的是这笔单早就付过了（本地凭据丢了、换了浏览器、
-       * 用户手删了 localStorage），服务端会回「当前订单已完成支付，或请联系客服。」
-       * —— 这句话既可能出现在 200 + reasons[] 里，也可能直接是 **HTTP 400**。
-       * 两条路都先补查一次状态：确实已支付就直接进「支付成功」，不把人卡在一句像失败的提示上。
+       * 查一次订单状态：确认已支付就切「支付成功」相位并返回 true；
+       * 没付或查不动（超时 / 网络不通 / 响应认不出）返回 false；请求被取消也返回 true
+       * （什么都别写，交给清理逻辑）。
+       *
+       * 两个调用点：
+       *   ① 下单**前**预查（2026-12-30 用户要求）：这笔单可能早就付过了 —— 手机上付的、
+       *      另一个标签页付的、本地凭据丢了或换了浏览器。已支付就直接进「支付成功」，
+       *      **不再创建微信订单**：下单接口没有去重键，多下一单是纯浪费，还会撞上服务端
+       *      「当前订单已完成支付」的拒绝。查不动就当没付，照常往下下单（fail-open）。
+       *   ② 下单**被拒后**补救：服务端会回「当前订单已完成支付，或请联系客服。」
+       *      —— 这句话既可能出现在 200 + reasons[] 里，也可能直接是 **HTTP 400**。
+       *      先补查一次状态，别把人卡在一句像失败的提示上。
        */
       const recoverIfAlreadyPaid = async (): Promise<boolean> => {
         const snapshot = await queryPaidSnapshot(client, payload.busUnionId, controller.signal);
@@ -135,11 +144,14 @@ export function useWechatNativePay(options: { autoQuery?: boolean } = {}): UseWe
         return true;
       };
 
+      // ① 下单前预查：已支付就到此为止，不创建微信订单；查不动照常下单
+      if (await recoverIfAlreadyPaid()) return;
+
       try {
         const result = await client.createOrder(payload, controller.signal);
         if (controller.signal.aborted) return;
         if (result.status === 'error') {
-          if (await recoverIfAlreadyPaid()) return;
+          if (await recoverIfAlreadyPaid()) return; // ② 被拒不一定失败：可能早就付过了
           setError(result.message);
           setPhase('error');
           return;

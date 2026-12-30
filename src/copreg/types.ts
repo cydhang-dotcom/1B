@@ -64,6 +64,61 @@ contactEmail: string;
   housingFundStatus: AssistStatus4 | '';
 }
 
+/** 营业执照经服务端 OCR 识别出的工商信息（接口文档 §一 CustodyBusLicenseDto）；字段全为字符串，识别不到为空串 */
+export interface CustodyLicenseOcr {
+  /** 企业名称 */
+  companyName: string;
+  /** 统一社会信用代码（18 位，已过 GB 32100 校验位） */
+  creditCode: string;
+  /** 公司类型（如：有限责任公司(自然人投资或控股)） */
+  companyType: string;
+  /** 法定代表人姓名 */
+  legalRepName: string;
+  /** 注册地址 */
+  regAddress: string;
+  /** 成立日期 yyyy-MM-dd */
+  establishDate: string;
+  /** 营业期限截止日期 yyyy-MM-dd；长期为「长期」 */
+  validPeriod: string;
+  /** 注册资本 */
+  capital: string;
+  /** 经营范围 */
+  business: string;
+}
+
+/** 企业托管「上传营业执照」步骤上传的执照文件（设计稿 17765b3）；存档进主体记录 */
+export interface CustodyLicenseFile {
+  /** 用户本地文件名（展示用）；服务端保存名为 {fileUuid}.{扩展名}，走 fileUuid 字段另存 */
+  fileName: string;
+  fileSize: string;
+  uploadedAt: string;
+  /** 本地预览 dataURL（AgreementAndPaymentStep 截断到 360000 字符防溢出） */
+  previewUrl?: string;
+  /** 服务端上传接口返回的文件编号（落库 BUS_LICENSE_FILE；法大大实名的 credit_image_path 来源） */
+  fileUuid?: string;
+  /** OCR 识别出的工商信息；上传 + 识别成功时才有 */
+  ocr?: CustodyLicenseOcr;
+}
+
+/**
+ * 法大大签约状态存档（仅托管线）。服务端 custody-agreement/status 接口才是权威，
+ * 这份是最近一次 init/查询的快照，供刷新后渲染清单与顶栏徽标；
+ * authUrl/signUrl 是一次性 H5 链接、不落盘，需要时重新调接口取。
+ */
+export interface CustodySignState {
+  /** '0' 未发起 | '10' 待实名/待签署 | '20' 待乙方签署 | '30' 已完成 | '40' 签署失败 | '50' 已作废 */
+  status: string;
+  /** 签约状态中文说明（服务端返回） */
+  statusName?: string;
+  signInfoUuid?: string;
+  contractNo?: string;
+  /** 签署完成时间（ISO-8601 带时区偏移，服务端时间） */
+  signedAt?: string;
+  /** 已签合同查看/下载地址（完成后返回） */
+  viewUrl?: string;
+  downloadUrl?: string;
+}
+
 /**
  * 套餐档位。前三档是注册线（企业设立）；后三档是托管线（企业托管），注册线永远不会选到 ——
  * 托管方案由 custodyPlan.ts 的 generateCustodyPlan 计算，不走注册线的报价器。

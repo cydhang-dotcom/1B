@@ -18,7 +18,7 @@
  *     徽标按签约状态分「待支付与签约 / 已支付 · 待签约 / 已签约 · 托管中」。注册线文案与行为不变。
  *
  * 相对参考实现的两处**必要差异**：
- *   1. 参考没有数量上限；这里到 5 个时「新增企业」按钮置灰（title 写明「已达上限」）；
+ *   1. 参考没有数量上限；这里到 5 个时「新增企业」按钮置灰（title 说明上限与出路）；
  *   2. 参考不能改名；这里每条底部多一个「改名」（点两次作废的规则不变）。
  * 作废仍然要点两次确认（参考同款），已支付不给作废入口。
  *
@@ -29,9 +29,10 @@
  */
 
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Building2, Check, ChevronDown, Clock, FileCheck2, Pencil, Plus, ShieldCheck, Sparkles, Trash2, X } from 'lucide-react';
+import { Building2, Check, ChevronDown, Clock, FileCheck2, Pencil, Plus, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
 import { MAX_APPLICATIONS, MULTI_APPLICATION_ENABLED, type ApplicationRecord } from '../applications';
 import type { EnterpriseServiceType } from '../types';
+import { ServiceTypeChoiceModal } from './ServiceTypeChoiceModal';
 
 interface TopNavbarProps {
   /** 全部主体（按创建顺序） */
@@ -44,14 +45,19 @@ interface TopNavbarProps {
   onDiscardApplication: (id: string) => void;
 }
 
-/** 状态徽标（文案与配色照参考实现；托管线文案对齐设计稿 2026-12） */
+/** 状态徽标（文案与配色照参考实现；托管线文案对齐设计稿 2026-12，
+ *  付费后三档「待传执照 / 待签约 / 托管中」对齐设计稿 17765b3 的上传执照步骤） */
 const getStepBadge = (app: ApplicationRecord): { text: string; color: string } => {
   const isCustody = app.serviceType === 'custody';
   const isSigned = app.isAgreementSigned === true;
+  const hasLicense = Boolean(app.businessLicense);
   if (app.order.status === 'paid') {
-    // 托管线付款后还差一步签协议：「待签约 / 托管中」两档（设计稿口径）
+    // 托管线付款后还差两步（上传执照 → 签协议）：三档徽标（设计稿 17765b3 口径）
+    if (isCustody && !hasLicense) {
+      return { text: '已支付 · 待传执照', color: 'bg-blue-50 text-blue-700 border-blue-200' };
+    }
     if (isCustody && !isSigned) {
-      return { text: '已支付 · 待签约', color: 'bg-blue-50 text-blue-700 border-blue-200' };
+      return { text: '已传执照 · 待签约', color: 'bg-indigo-50 text-indigo-700 border-indigo-200' };
     }
     return {
       text: isCustody ? '已签约 · 托管中' : '已支付 · 办理中',
@@ -367,94 +373,13 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
       </div>
     </header>
 
-      {/* ==================== MODAL: SELECT NEW ENTERPRISE TYPE（2026-12-25 用户要求，文案与版式照设计稿 TopNavbar） ==================== */}
+      {/* ==================== MODAL: SELECT NEW ENTERPRISE TYPE（2026-12-25 用户要求，文案与版式照设计稿 TopNavbar；
+          2026-12-30 抽成 ServiceTypeChoiceModal，与首访初始化确认框共用 —— 那边不传 onClose = 必须选一个） ==================== */}
       {showNewTypeModal && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setShowNewTypeModal(false)}
-        >
-          <div
-            className="bg-white rounded-2xl max-w-xl w-full p-6 border border-slate-200/90 shadow-2xl animate-in fade-in zoom-in-95 duration-150"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-100 mb-5">
-              <div>
-                <h2 className="text-base sm:text-lg font-bold text-slate-900 tracking-tight">
-                  选择新增企业服务类型
-                </h2>
-                <p className="text-xs text-slate-500 mt-1">
-                  请根据企业当前是否已取得营业执照，选择对应的业务办理流程。
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowNewTypeModal(false)}
-                className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 transition-colors cursor-pointer shrink-0"
-                aria-label="关闭弹窗"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {/* Option 1: 新注册企业 */}
-              <button
-                type="button"
-                id="btn-choose-new-registration"
-                onClick={() => handleSelectNewType('registration')}
-                className="group text-left p-5 rounded-2xl border border-slate-200 hover:border-[#2AA894] bg-white hover:bg-[#F7FCFA] transition-all cursor-pointer flex flex-col justify-between gap-4"
-              >
-                <div>
-                  <div className="w-10 h-10 rounded-xl bg-[#E6F7F2] text-[#1D6C5E] flex items-center justify-center mb-3.5 group-hover:bg-[#2AA894] group-hover:text-white transition-colors">
-                    <Building2 className="w-5 h-5" />
-                  </div>
-                  <div className="text-xs text-slate-400 font-medium mb-1">
-                    尚未设立 · 从零开办
-                  </div>
-                  <h3 className="text-base font-bold text-slate-900 mb-2">
-                    新注册企业
-                  </h3>
-                  <p className="text-xs text-slate-500 leading-relaxed">
-                    适用于拟新设立公司，含需求评估、工商核名网申、营业执照及芯片五章领办，并可一站式搭配财税开户服务。
-                  </p>
-                </div>
-
-                <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs font-semibold text-[#1D6C5E]">
-                  <span>进入新企业设立</span>
-                  <ArrowRight className="w-4 h-4 text-[#2AA894] group-hover:translate-x-0.5 transition-transform" />
-                </div>
-              </button>
-
-              {/* Option 2: 企业托管 */}
-              <button
-                type="button"
-                id="btn-choose-custody"
-                onClick={() => handleSelectNewType('custody')}
-                className="group text-left p-5 rounded-2xl border border-[#2AA894]/40 hover:border-[#2AA894] bg-[#F8FCFB] hover:bg-[#F0FAF7] transition-all cursor-pointer flex flex-col justify-between gap-4"
-              >
-                <div>
-                  <div className="w-10 h-10 rounded-xl bg-[#2AA894] text-white flex items-center justify-center mb-3.5 shadow-xs">
-                    <ShieldCheck className="w-5 h-5" />
-                  </div>
-                  <div className="text-xs text-[#1D6C5E] font-medium mb-1">
-                    已有营业执照 · 不含公司注册
-                  </div>
-                  <h3 className="text-base font-bold text-slate-900 mb-2">
-                    企业托管
-                  </h3>
-                  <p className="text-xs text-slate-500 leading-relaxed">
-                    去除工商注册流程，直接确认委托方信息与企业现状，提供零申报与全年无忧托管套餐，并可协助开立银行/税务/社保公积金账户。
-                  </p>
-                </div>
-
-                <div className="pt-3 border-t border-[#2AA894]/15 flex items-center justify-between text-xs font-semibold text-[#1D6C5E]">
-                  <span>进入企业托管登记</span>
-                  <ArrowRight className="w-4 h-4 text-[#2AA894] group-hover:translate-x-0.5 transition-transform" />
-                </div>
-              </button>
-            </div>
-          </div>
-        </div>
+        <ServiceTypeChoiceModal
+          onSelect={handleSelectNewType}
+          onClose={() => setShowNewTypeModal(false)}
+        />
       )}
     </>
   );

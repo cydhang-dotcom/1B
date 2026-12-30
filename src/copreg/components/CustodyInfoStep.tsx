@@ -10,12 +10,11 @@ import {
   AssistStatus4,
   CustodyTaxType
 } from '../types';
-import { DEMO_CUSTODY_INFO, INITIAL_CUSTODY_INFO } from '../custodyPlan';
+import { INITIAL_CUSTODY_INFO } from '../custodyPlan';
 import {
   Check,
   ArrowRight,
   RotateCcw,
-  Sparkles,
   AlertCircle,
   Info,
   Trash2
@@ -26,6 +25,8 @@ interface CustodyInfoStepProps {
   onChange: (next: CustodyInfoData) => void;
   onSubmit: () => void;
   onDiscardCurrentService?: () => void;
+  /** 已支付（付费后）：隐藏「清空重置」，避免把已生效登记的资料一键清空（2026-12-28 用户要求） */
+  paid?: boolean;
 }
 
 const OPTIONS_3: AssistStatus3[] = ['已完成', '未完成，需协助办理', '未完成，自行办理'];
@@ -36,7 +37,8 @@ export const CustodyInfoStep: React.FC<CustodyInfoStepProps> = ({
   custodyInfo,
   onChange,
   onSubmit,
-  onDiscardCurrentService
+  onDiscardCurrentService,
+  paid = false
 }) => {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [toast, setToast] = useState<string | null>(null);
@@ -159,12 +161,6 @@ export const CustodyInfoStep: React.FC<CustodyInfoStepProps> = ({
     onSubmit();
   };
 
-  const handleFillDemo = () => {
-    onChange({ ...DEMO_CUSTODY_INFO });
-    setErrors({});
-    showToast('已填入企业托管示例信息');
-  };
-
   const handleReset = () => {
     onChange({ ...INITIAL_CUSTODY_INFO });
     setErrors({});
@@ -175,7 +171,7 @@ export const CustodyInfoStep: React.FC<CustodyInfoStepProps> = ({
     <div className="pb-32">
       {/* Toast */}
       {toast && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 bg-[#0F172A] text-white text-xs font-semibold px-5 py-2.5 rounded-full shadow-xl flex items-center gap-2 animate-in fade-in zoom-in-95 duration-200">
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[80] bg-[#0F172A] text-white text-xs font-semibold px-5 py-2.5 rounded-full shadow-xl flex items-center gap-2 animate-in fade-in zoom-in-95 duration-200">
           <AlertCircle className="w-4 h-4 text-[#36B39E]" />
           <span>{toast}</span>
         </div>
@@ -715,22 +711,16 @@ export const CustodyInfoStep: React.FC<CustodyInfoStepProps> = ({
       <div className="fixed left-0 right-0 bottom-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200/80 py-3 px-4 sm:px-6">
         <div className="max-w-4xl mx-auto flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleFillDemo}
-              className="px-3.5 py-2 rounded-full border border-[#2AA894]/30 bg-[#E6F7F2]/60 hover:bg-[#E6F7F2] text-[#1D6C5E] text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-[#2AA894]" />
-              <span>填入示例</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleReset}
-              className="px-3.5 py-2 rounded-full border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">清空重置</span>
-            </button>
+            {!paid && (
+              <button
+                type="button"
+                onClick={handleReset}
+                className="px-3.5 py-2 rounded-full border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">清空重置</span>
+              </button>
+            )}
             {onDiscardCurrentService && (
               <button
                 type="button"

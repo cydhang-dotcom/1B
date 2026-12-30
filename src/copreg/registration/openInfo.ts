@@ -4,12 +4,15 @@
  */
 
 /**
- * 第 5 步（#fill-details）申报资料的**保存 / 提交**接口：
+ * 第 5 步（#fill-details）申报资料的**保存 / 提交**接口（企业托管线 §2.2 复用同一信封）：
  *   `POST {host}/xcx/yqt-co/subscribe/open-info`
- *   请求体恰好三个字段（后端 DTO 原样：
- *     busUnionId  开户业务关联 id —— 就是第 1 步生成方案时服务端给的委托单号（recordId）
- *     var2        本地存档那份 JSON 的字符串（就是写进 localStorage[STORAGE_KEY] 的那份表单）
+ *   请求体三个固定字段（后端 DTO 原样）+ 一个可选字段：
+ *     busUnionId  开户业务关联 id —— 注册线是第 1 步生成方案时服务端给的委托单号（recordId）；
+ *                 托管线是 custody-create 返回的 busUnionId（规格 docs/copreg-custody-api-spec.md §2.1）
+ *     var2        本地存档那份 JSON 的字符串（注册线是申报表；托管线是规格 §3.2 的托管信封）
  *     savaType    保存类型：0 = 临时保存（「保存草稿」），1 = 保存（「确认并提交申请」）
+ *     serviceType 【2026-12 新增，可选】'custody' 时服务端按托管单识别；缺省不带、按老逻辑
+ *                 （'registration'）走，注册线报文一字不变（规格 §2.2 / §4）
  *   ）
  *
  *   **完善百分比（`completionPercent`）走 var2 里**，不作为请求体顶层字段
@@ -43,6 +46,11 @@ export interface OpenInfoInput {
   /** 本地存档的表单对象（这里负责 JSON.stringify 成 var2） */
   form: unknown;
   savaType: OpenInfoSaveType;
+  /**
+   * 服务线（2026-12 新增，规格 docs/copreg-custody-api-spec.md §2.2）：托管单传 'custody'
+   * （var2 是托管信封，不是申报表）；**缺省不带**这个字段 —— 注册线报文保持一字不变。
+   */
+  serviceType?: 'registration' | 'custody';
 }
 
 export interface OpenInfoRequest {
@@ -50,6 +58,8 @@ export interface OpenInfoRequest {
   var2: string;
   /** ★ 字段名就叫 `savaType`（后端 DTO 原文如此，不是笔误） */
   savaType: OpenInfoSaveType;
+  /** 只有显式传托管时才进报文；注册线请求体不变（规格 §4 兼容） */
+  serviceType?: 'registration' | 'custody';
 }
 
 /** 保存/提交是普通写库接口，不用第 1 步大模型那 5 分钟；超时了用户重试一次即可 */
@@ -78,7 +88,8 @@ const joinUrl = (host: string, path: string): string =>
   `${host.replace(/\/+$/, '')}/${path.replace(/^\/+/, '')}`;
 
 /** 非 2xx 的响应体 → 用户可读文案（JSON 信封只取 message 那句人话，见 utils/serverError.ts） */
-const messageOf = (text: string, status: number): string => serverErrorTextOf(text, status, LABEL);
+const messageOf = (text: string, status: number, label: string): string =>
+  serverErrorTextOf(text, status, label);
 
 /**
  * 组请求体：`var2` 就是「本地存档那份 JSON」的字符串。
@@ -88,11 +99,14 @@ export const openInfoRequestOf = (input: OpenInfoInput): OpenInfoRequest => {
   const busUnionId = typeof input.busUnionId === 'string' ? input.busUnionId.trim() : '';
   if (busUnionId === '') throw new OpenInfoMissingRecordError();
 
-  return {
+  const request: OpenInfoRequest = {
     busUnionId,
     var2: JSON.stringify(input.form ?? {}),
     savaType: input.savaType,
   };
+  // 只有显式传 'custody' 才带上（规格 §4：缺省按注册老逻辑，老报文一字不变）
+  if (input.serviceType === 'custody') request.serviceType = 'custody';
+  return request;
 };
 
 /**
@@ -106,10 +120,12 @@ export const openInfoRequestOf = (input: OpenInfoInput): OpenInfoRequest => {
 export const saveOpenInfo = async (
   endpoint: OpenInfoEndpoint,
   input: OpenInfoInput,
-  options: { timeoutMs?: number; fetchImpl?: typeof fetch } = {}
+  options: { timeoutMs?: number; fetchImpl?: typeof fetch; label?: string } = {}
 ): Promise<void> => {
   if (!endpoint.path) throw new OpenInfoNotConfiguredError();
   const body = openInfoRequestOf(input);
+  // 错误文案的标签：注册线是「申报资料保存」；托管线复用本函数时传「托管登记信息保存」
+  const label = options.label ?? LABEL;
 
   const doFetch = options.fetchImpl ?? fetch;
   const controller = new AbortController();
@@ -128,11 +144,11 @@ export const saveOpenInfo = async (
     });
 
     if (!response.ok) {
-      throw new Error(messageOf(await response.text(), response.status));
+      throw new Error(messageOf(await response.text(), response.status, label));
     }
   } catch (cause) {
     // timedOut 只由上面那个定时器置位，用来把超时和网络故障区分开
-    if (timedOut) throw new Error(`${LABEL}超时，请稍后重试`);
+    if (timedOut) throw new Error(`${label}超时，请稍后重试`);
     if (cause instanceof TypeError) throw new Error('网络异常，请检查网络后重试');
     throw cause;
   } finally {

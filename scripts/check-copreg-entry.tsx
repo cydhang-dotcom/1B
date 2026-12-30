@@ -170,7 +170,7 @@ const clearStorage = () => {
 const render = (
   keys: Record<string, unknown>,
   hash = '',
-  options: { submitted?: boolean; appsOverride?: Record<string, unknown>; search?: string } = {}
+  options: { submitted?: boolean; appsOverride?: Record<string, unknown>; search?: string; noApplications?: boolean } = {}
 ) => {
   clearStorage();
   const appId = 'app-entry-check-1';
@@ -199,8 +199,12 @@ const render = (
   };
   const appsState = options.appsOverride ?? { applications: [app], activeAppId: appId };
 
-  store.set(APPLICATIONS_KEY, JSON.stringify(appsState));
-  store.set(ACTIVE_APP_KEY, JSON.stringify((appsState as { activeAppId?: string }).activeAppId ?? appId));
+  // noApplications：不预置主体列表键 —— 真机首访（全新浏览器 / 清过存储）看到的就是这个状态，
+  // App 应当弹「选择服务类型」确认框而不是自动建主体落盘（2026-12-30 用户要求）
+  if (options.noApplications !== true) {
+    store.set(APPLICATIONS_KEY, JSON.stringify(appsState));
+    store.set(ACTIVE_APP_KEY, JSON.stringify((appsState as { activeAppId?: string }).activeAppId ?? appId));
+  }
   if (form !== undefined) store.set(`1b_copreg_app:${appId}:plan_form`, JSON.stringify(form));
   if (report !== undefined) store.set(`1b_copreg_app:${appId}:plan_report`, JSON.stringify(report));
   if (record !== undefined) store.set(`1b_copreg_app:${appId}:plan_record`, JSON.stringify(record));
@@ -282,6 +286,30 @@ check('单号是空白串 → 不认，退回第 2 步', badRecord.step2 && !bad
 
 const empty = render({});
 check('什么都没存 → 第 1 步', empty.step1 && !empty.step2 && !empty.step3, JSON.stringify(empty));
+
+/* ------------------------------------------------ 首访：本地没有主体列表 → 弹「选择服务类型」确认框（2026-12-30 用户要求） */
+
+// noApplications：连主体列表键都不预置 —— 与 render({})（有列表、无 per-app 存档）是两回事
+const initialChoice = render({}, '', { noApplications: true });
+check(
+  '本地无主体列表 → 首屏弹「选择新增企业服务类型」确认框（复用顶栏新增企业弹窗）',
+  initialChoice.html.includes('id="service-type-choice-modal"')
+    && initialChoice.html.includes('btn-choose-new-registration')
+    && initialChoice.html.includes('btn-choose-custody'),
+  JSON.stringify({ modal: initialChoice.html.includes('service-type-choice-modal') })
+);
+check(
+  '初始化确认框不可关闭（没有 X 按钮，必须选一个类型）',
+  !initialChoice.html.includes('aria-label="关闭弹窗"')
+);
+check(
+  '服务类型未确认前主体列表不落盘（没选就关页面，下次进来还会再弹）',
+  !store.has(APPLICATIONS_KEY) && !store.has(ACTIVE_APP_KEY)
+);
+check(
+  '确认框底下先垫一份内存里的注册线临时主体（第 1 步问卷）',
+  initialChoice.step1 && !initialChoice.step2 && !initialChoice.step3
+);
 
 
 

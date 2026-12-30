@@ -87,10 +87,18 @@ export type ServiceFormResult =
  *   没有 openAccApply                  「这条记录里没有开户申请信息」
  *   没有 var2 / var2 为空              「该客户还没有提交申报资料」
  *   var2 不是 JSON / 不是申报表        「申报资料内容无法识别」
+ *   serviceType='custody'（顶层或 var2 信封）「该单为企业托管单，托管单暂不支持在线查看」
  */
 export const serviceFormOf = (payload: unknown): ServiceFormResult => {
   if (!isRecord(payload)) {
     return { ok: false, message: '申报资料查看返回格式异常，暂时无法查看' };
+  }
+
+  // 规格 §2.6：响应带 serviceType='custody' 的是托管单 —— var2 里是托管信封（登记信息 +
+  // 方案快照），不是申报表。查看页 v1 暂不支持托管单（规格允许缓），如实告诉服务人员，
+  // 而不是把信封当申报表渲染成一堆空字段
+  if (textOf(payload.serviceType) === 'custody') {
+    return { ok: false, message: '该单为企业托管单，托管单暂不支持在线查看' };
   }
 
   const openAccApply = payload.openAccApply;
@@ -114,6 +122,11 @@ export const serviceFormOf = (payload: unknown): ServiceFormResult => {
     parsed = rawVar2;
   } else {
     return { ok: false, message: '该客户还没有提交申报资料' };
+  }
+
+  // var2 自身带托管信封（规格 §3.2）也认：响应顶层没回 serviceType 时兜底，别把信封当申报表渲染
+  if (isRecord(parsed) && parsed.serviceType === 'custody') {
+    return { ok: false, message: '该单为企业托管单，托管单暂不支持在线查看' };
   }
 
   const form = normalizeRegistrationForm(parsed);

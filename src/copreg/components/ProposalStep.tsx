@@ -901,7 +901,7 @@ export const ProposalStep: React.FC<ProposalStepProps> = ({
 
       {/* 提示（存为 PDF / 打印） */}
       {toastMessage && (
-        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-slate-900 text-white text-xs font-semibold shadow-xl flex items-center gap-2 animate-in fade-in duration-150">
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[80] px-4 py-2 rounded-full bg-slate-900 text-white text-xs font-semibold shadow-xl flex items-center gap-2 animate-in fade-in duration-150">
           <span>{toastMessage}</span>
         </div>
       )}

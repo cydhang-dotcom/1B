@@ -4,7 +4,8 @@
  */
 
 import React, { useEffect, useRef, useState } from 'react';
-import { RegistrationPlan, PaymentOrder, EnterpriseServiceType, CustodyInfoData } from '../types';
+import { RegistrationPlan, PaymentOrder, EnterpriseServiceType, CustodyInfoData, CustodyLicenseFile, CustodyLicenseOcr, CustodySignState } from '../types';
+import type { CustodySignFlow } from '../custodyApi';
 import {
   FileText,
   CheckCircle2,
@@ -33,7 +34,10 @@ import {
   Info,
   Copy,
   Landmark,
-  PenTool
+  PenTool,
+  Upload,
+  FileCheck2,
+  Image as ImageIcon
 } from 'lucide-react';
 
 import { registrationStorageKey } from '../registration/defaultData';
@@ -86,17 +90,40 @@ interface AgreementAndPaymentStepProps {
   shareUserUuid?: string;
   /**
    * ===== 企业托管线 props（设计稿 :40-54 原样；本地 App.tsx 已接线）=====
-   * 托管线没有委托单接口，托管分支不依赖 busUnionId/shareUserUuid。
+   * 托管线单号由 App 从 custody_draft 带出、经 busUnionId 传入（规格 §2.1）：扫码下单/查单挂在它上；
+   * 上传执照与法大大签约（接口文档 2026-12-29）认 scbUuid，签约动作仍由 App 内部持有；
+   * scbUuid 另经 custodyScbUuid 传入只为 hero「订单编号」卡展示（托管查单不回传 orderNo）。
    */
   serviceType?: EnterpriseServiceType;
+  /** 开户单编号 scbUuid（托管线展示用；注册线不传） */
+  custodyScbUuid?: string;
   /** 托管登记信息（CustodyInfoStep 采集）；注册线为 null */
   custodyInfo?: CustodyInfoData | null;
+  /**
+   * 托管线「上传营业执照」步骤已上传的执照文件（设计稿 17765b3）：fileName/previewUrl 是本地展示，
+   * fileUuid/ocr 是服务端上传 + OCR 识别后由 App 回填的（2026-12-29 起真上传）。
+   */
+  businessLicense?: CustodyLicenseFile;
+  /**
+   * 上传营业执照回调：本组件交真实 File + 本地拼好的 draft 信息，App 负责 multipart 真上传
+   * （接口文档 §一）并把 fileUuid/ocr 写进主体记录；成功 resolve OCR 结果、供弹窗展示核对。
+   * 抛错 = 上传/识别失败（弹窗保持打开、展示中文原因）。
+   */
+  onUploadBusinessLicense?: (file: File, draft: CustodyLicenseFile) => Promise<CustodyLicenseOcr>;
+  /** 法大大签约状态快照（App 按主体记录传入；注册线 / 没发起过为 undefined） */
+  custodySign?: CustodySignState;
   /** 《企业服务委托单》是否已电子签署（App 按主体记录传入） */
   isAgreementSigned?: boolean;
   /** 签署时间（展示用） */
   agreementSignedAt?: string;
-  /** 确认签署《企业服务委托单》回调（协议 modal footer 托管分支用） */
-  onSignAgreement?: () => void;
+  /**
+   * 确认签署《企业服务委托单》回调（协议 modal footer 托管分支用）；**异步**：走法大大 init 接口
+   * （幂等），resolve 前端动作（auth/sign/signed/party-b/failed）；auth/sign 由 App 同页跳转 H5；
+   * 失败抛错、由调用方 catch 后保持弹窗打开。
+   */
+  onSignAgreement?: () => Promise<CustodySignFlow>;
+  /** 查询签约状态回调（挂载 / 窗口聚焦 / 乙方盖章中轮询 / 手动刷新用）；未发起过 resolve null；失败抛错 */
+  onRefreshSignStatus?: () => Promise<CustodySignFlow | null>;
   /** 编辑托管登记信息回调（信息卡「修改信息」/清单「查看/修改托管登记」入口） */
   onEditCustodyInfo?: () => void;
   /**
@@ -120,15 +147,26 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
   shareUserUuid,
   serviceType = 'registration',
   custodyInfo,
+  businessLicense,
+  onUploadBusinessLicense,
+  custodySign,
+  custodyScbUuid,
   isAgreementSigned = false,
   agreementSignedAt,
   onSignAgreement,
+  onRefreshSignStatus,
   onEditCustodyInfo,
   onDiscardCurrentService
 }) => {
   const isCustody = serviceType === 'custody';
   const isZeroCustody = plan?.selectedTier === 'custody_zero';
   const isPaid = paidView ?? order?.status === 'paid';
+  // 营业执照上传状态（设计稿 17765b3）：托管线付款后先传执照（第 2 步）再签协议（第 3 步），
+  // 三项齐了官方核验建档才启动
+  const hasLicense = Boolean(businessLicense);
+  const allCustodyPrereqsDone = isPaid && hasLicense && isAgreementSigned;
+  // 法大大签约进度（托管线）：'0' 未发起 | '10' 待实名/待签署 | '20' 乙方自动签中 | '30' 已完成 | '40' 失败 | '50' 作废
+  const signStatus = custodySign?.status ?? '0';
 
   /**
    * 「申报资料填报」/「查看/修改申报资料」→ **在新标签页打开**填报页。
@@ -222,16 +260,164 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
   const [custodyPayTab, setCustodyPayTab] = useState<'scan' | 'bank'>(
     order.paymentMethod === 'bank' ? 'bank' : 'scan'
   );
-  const [custodyScanChannel, setCustodyScanChannel] = useState<'wechat' | 'alipay'>(
-    order.paymentMethod === 'alipay' ? 'alipay' : 'wechat'
-  );
+  // 扫码渠道只留微信（2026-12-28 用户拍板）：真实接口是微信 Native（规格 §2.3，codeUrl 是
+  // weixin:// 协议），支付宝出不了码；设计稿的微信/支付宝切换器随之移除（注册线支付宝同样未开放）
   const [isProcessingCustodyPay, setIsProcessingCustodyPay] = useState(false);
   const [showCustodyPayModal, setShowCustodyPayModal] = useState(false);
   const [signConfirmChecked, setSignConfirmChecked] = useState(true);
 
+  // ===== 上传营业执照弹窗 state（设计稿 17765b3，托管第 2 步）=====
+  const [showLicenseModal, setShowLicenseModal] = useState(false);
+  const [draftLicense, setDraftLicense] = useState<CustodyLicenseFile | null>(null);
+  const [localLicensePreviewUrl, setLocalLicensePreviewUrl] = useState<string | null>(null);
+  const [isDraggingLicense, setIsDraggingLicense] = useState(false);
+  const licenseInputRef = useRef<HTMLInputElement>(null);
+  /** 待上传的真实文件（接口只收 jpg/png ≤10MB，multipart 要原始 File） */
+  const [licenseFile, setLicenseFile] = useState<File | null>(null);
+  /** 上传在途：确认按钮与 dropzone 交互禁用 */
+  const [isUploadingLicense, setIsUploadingLicense] = useState(false);
+  /** OCR 识别结果：上传成功后在弹窗内展示、供用户核对；重新打开弹窗时从主体记录回填 */
+  const [licenseOcr, setLicenseOcr] = useState<CustodyLicenseOcr | null>(null);
+  /** 本次弹窗会话是否真上传过（「完成」按钮只在上传过时 toast，纯查看时静默关闭） */
+  const licenseUploadedInSessionRef = useRef(false);
+
   const openCustodyPayModal = (tab: 'scan' | 'bank') => {
     setCustodyPayTab(tab);
     setShowCustodyPayModal(true);
+    // 扫码接真实微信 Native 收银台（规格 §2.3）：开弹窗即出码由用户点击触发（StrictMode 下
+    // 不会像 mount 自动下单那样出两个订单）；已有单（相位不是 idle）就沿用现码，不重复下单
+    if (tab === 'scan' && pay.phase === 'idle') {
+      startCustodyScanPay();
+    }
+  };
+
+  // ===== 上传营业执照 handlers（设计稿 17765b3；2026-12-29 起真上传 + 服务端 OCR，接口文档 §一）=====
+  const openLicenseModal = () => {
+    setDraftLicense(businessLicense || null);
+    setLocalLicensePreviewUrl(businessLicense?.previewUrl || null);
+    setLicenseFile(null);
+    setLicenseOcr(businessLicense?.ocr ?? null);
+    licenseUploadedInSessionRef.current = false;
+    setIsUploadingLicense(false);
+    setShowLicenseModal(true);
+  };
+
+  const formatFileSize = (bytes: number) => {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  };
+
+  const handleLicenseFileSelect = (file: File) => {
+    // 接口文档 §一：仅支持 jpg/jpeg/png、不超过 10MB（PDF/WEBP 服务端不收）
+    const isValidType = /^image\/(jpeg|png)$/i.test(file.type) || /\.(jpe?g|png)$/i.test(file.name);
+    if (!isValidType) {
+      showToast('仅支持上传 JPG、PNG 格式的营业执照图片');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      showToast('营业执照图片大小不能超过 10MB，请压缩后重新上传');
+      return;
+    }
+
+    const now = new Date().toLocaleString('zh-CN', { hour12: false });
+    const baseFile: CustodyLicenseFile = {
+      fileName: file.name,
+      fileSize: formatFileSize(file.size),
+      uploadedAt: now
+    };
+
+    // 现在全是图片：本地预览 + 留真实 File 待上传；选了新文件就清掉上一次的识别结果
+    setLicenseFile(file);
+    setLicenseOcr(null);
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : undefined;
+      setLocalLicensePreviewUrl(result || null);
+      // 只有紧凑的 dataURL 才落盘：主体列表是一个 localStorage 键，整张大图会挤爆配额
+      setDraftLicense({
+        ...baseFile,
+        previewUrl: result && result.length <= 360000 ? result : undefined
+      });
+    };
+    reader.readAsDataURL(file);
+  };
+
+  /** 确认上传：multipart 真上传 + 服务端 OCR；成功后识别结果展示在弹窗内供核对，「完成」再关 */
+  const handleConfirmLicenseUpload = async () => {
+    if (isUploadingLicense) return;
+    if (!draftLicense || !licenseFile) {
+      showToast('请先选择营业执照图片');
+      return;
+    }
+    if (!onUploadBusinessLicense) return;
+    setIsUploadingLicense(true);
+    try {
+      const ocr = await onUploadBusinessLicense(licenseFile, draftLicense);
+      setLicenseOcr(ocr);
+      licenseUploadedInSessionRef.current = true;
+    } catch (err) {
+      // 上传/识别失败（OCR 不清晰、信用代码校验位不过等）：弹窗保持打开，展示接口给的中文原因
+      showToast(err instanceof Error ? err.message : '营业执照上传失败，请稍后重试');
+    } finally {
+      setIsUploadingLicense(false);
+    }
+  };
+
+  /** 弹窗「完成」：本次真上传过才 toast 引导下一步，纯查看已有执照时静默关闭 */
+  const handleLicenseModalDone = () => {
+    setShowLicenseModal(false);
+    if (!licenseUploadedInSessionRef.current) return;
+    showToast(
+      isPaid
+        ? isAgreementSigned
+          ? '营业执照已更新！官方渠道核验与托管建档已启动'
+          : '营业执照上传成功！请继续完成第 3 步《企业服务委托单》签署'
+        : '营业执照已上传！请完成第 1 步付款后继续签署服务协议'
+    );
+  };
+
+  /**
+   * 协议弹窗「确认并签署 / 重新发起签署」点击：走法大大 init（幂等）。
+   * auth/sign：App 已同页跳转一次性 H5，关弹窗即可；signed/party-b：关弹窗 + toast；
+   * 失败：弹窗保持打开、展示中文原因（不标已签 —— 服务端没记录就是没记录）。
+   */
+  const handleCustodySignClick = async () => {
+    // 40/50 重新发起：用户之前已确认过协议内容，不再要求勾选
+    if (signStatus !== '40' && signStatus !== '50' && !signConfirmChecked) {
+      showToast('请先勾选确认同意《企业服务委托单》内容');
+      return;
+    }
+    if (!onSignAgreement) return;
+    try {
+      const flow = await onSignAgreement();
+      if (flow.action === 'auth' || flow.action === 'sign') {
+        // App 已新窗口打开法大大一次性 H5（被拦则退回同页跳转）；关弹窗避免残留 UI
+        setShowAgreementModal(false);
+        return;
+      }
+      if (flow.action === 'signed') {
+        setHasAgreed(true);
+        setShowAgreementModal(false);
+        showToast(
+          isPaid && hasLicense
+            ? '《企业服务委托单》签署成功！官方渠道核验与托管建档已启动'
+            : !isPaid
+            ? '《企业服务委托单》已签署！请完成第 1 步付款及第 2 步上传营业执照'
+            : '《企业服务委托单》已签署！请完成第 2 步上传营业执照以启动核验建档'
+        );
+        return;
+      }
+      if (flow.action === 'party-b') {
+        setShowAgreementModal(false);
+        showToast('甲方签署已完成，乙方正在自动盖章，请稍后查看签署结果');
+        return;
+      }
+      // failed：init 幂等会自动重发、不该返回该态；防御性保持弹窗打开
+      showToast('签署服务暂未就绪，请稍后重试');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '签署失败，请稍后重试');
+    }
   };
 
   // Bank transfer account details for custody
@@ -254,36 +440,26 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
     }
   };
 
-  // Confirm custody payment (扫码支付 / 银行对公转账)
-  const handleCustodyCompletePayment = (method: 'wechat' | 'alipay' | 'bank') => {
+  /**
+   * 银行对公转账登记（2026-12-28 用户拍板：保留页签、确认后**不标已支付**）。
+   * 规格只定义了微信扫码接口族（§2.3/§2.4），对公转账没有核账接口 —— 所以这里如实
+   * 「登记、等财务核账」：订单保持 pending（只记支付方式）、不发 onPaymentSuccess，
+   * 服务要等财务核账到账才启动；签署不受影响（签署本来就不依赖已支付）。
+   * 扫码分支（假「确认已完成支付」）随真实收银台接入一并移除。
+   * 执照上传不要求已支付（设计稿允许先传执照后付款），故 toast 里引导可先上传。
+   */
+  const handleCustodyBankTransfer = () => {
     setIsProcessingCustodyPay(true);
     setTimeout(() => {
       setIsProcessingCustodyPay(false);
       setShowCustodyPayModal(false);
 
-      const now = new Date().toLocaleString('zh-CN', { hour12: false });
-      const updatedOrder: PaymentOrder = {
-        ...order,
-        status: 'paid',
-        paidAt: now,
-        paymentMethod: method,
-        amount: plan.finalPrice
-      };
-
+      // 只登记支付方式：status 维持原样（pending），财务核账后由服务端/查单置为已支付
       if (onUpdateOrder) {
-        onUpdateOrder(updatedOrder);
-      }
-      if (onPaymentSuccess) {
-        // 适配：设计稿 :219-224 为无参 onPaymentSuccess() + onPaid(updatedOrder) 双回调；
-        // 本地契约要求把订单对象交回 App（写主体记录订单摘要）→ 带参单回调；onPaid 本地 prop 不存在，块删除。
-        onPaymentSuccess(updatedOrder);
+        onUpdateOrder({ ...order, paymentMethod: 'bank' });
       }
 
-      showToast(
-        method === 'bank'
-          ? '已登记银行对公转账信息，请继续完成下方《企业服务委托单》签署'
-          : '扫码支付成功！可开具企业发票用于公司报销，请继续签署服务协议'
-      );
+      showToast('已登记银行对公转账信息，财务核账到账后服务即启动；可先上传营业执照，《企业服务委托单》可继续签署');
     }, 650);
   };
 
@@ -321,6 +497,67 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
     },
     []
   );
+
+  // ===== 法大大签约状态查询（托管线，接口文档 §三）=====
+  /**
+   * 回调经 ref 取最新：App 传的是内联函数，effect 直接依赖它每次渲染都会重跑
+   * （监听器反复卸载重挂）。静默查询：自动场景（挂载/聚焦/轮询）失败不 toast，
+   * 手动刷新（弹窗里「刷新状态」）失败才展示原因。
+   */
+  const refreshSignStatusRef = useRef(onRefreshSignStatus);
+  refreshSignStatusRef.current = onRefreshSignStatus;
+  const silentRefreshSignStatus = async (manual = false) => {
+    const fn = refreshSignStatusRef.current;
+    if (!fn) return;
+    try {
+      await fn();
+      if (manual) showToast('签约状态已更新');
+    } catch (err) {
+      if (manual) showToast(err instanceof Error ? err.message : '签约状态查询失败，请稍后重试');
+    }
+  };
+
+  // 挂载查一次 + 窗口聚焦查一次（法大大实名/签署 H5 回跳后恢复状态）；未支付或已签署不查
+  useEffect(() => {
+    if (!isCustody || !isPaid || isAgreementSigned) return;
+    void silentRefreshSignStatus();
+    const onFocus = () => {
+      void silentRefreshSignStatus();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+    // silentRefreshSignStatus 经 ref 读最新回调，不进依赖
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isCustody, isPaid, isAgreementSigned]);
+
+  // 乙方自动签中（'20'）每 5 秒轮询；签完（isAgreementSigned 翻真）后 effect 清理自动停
+  useEffect(() => {
+    if (!isCustody || isAgreementSigned || custodySign?.status !== '20') return;
+    const timer = window.setInterval(() => {
+      void silentRefreshSignStatus();
+    }, 5000);
+    return () => window.clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isCustody, isAgreementSigned, custodySign?.status]);
+
+  /**
+   * 托管扫码支付：真实微信 Native 下单（规格 §2.3，报文带 serviceType='custody' 供服务端
+   * 走托管价目复核与服务群分流）。三道闸同注册线 handleStartPayment：接口已开通 / 有单号 /
+   * 只由用户点击触发。pay.create 与 pay.restart 是同一个函数：已有单时再调 = 重新出码。
+   */
+  const startCustodyScanPay = () => {
+    if (!pay.configured) {
+      // 路径没配就别开一个只有空气的收银台
+      showToast('在线支付尚未开通，请联系专属顾问完成付款');
+      return;
+    }
+    if (!busUnionId) {
+      // 没有单号下不了单：托管单号在第 1 步建单时由 custody-create 给出（规格 §2.1）
+      showToast('缺少委托单号，请返回第 1 步重新生成方案');
+      return;
+    }
+    void pay.create({ payAmount: plan.finalPrice, busUnionId, serviceType: 'custody' });
+  };
 
   // Triggered when user clicks "立即支付"
   const handleStartPayment = () => {
@@ -370,8 +607,14 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
     // 带上这份订单：App 要把它写进主体记录的订单摘要（顶栏徽标 / 深链放行都读那份）
     if (onPaymentSuccess) onPaymentSuccess(updatedOrder);
     setShowPayModal(false);
+    // 托管收银台是同一个 pay 实例：托管支付弹窗开着时一并收掉
+    setShowCustodyPayModal(false);
 
-    showToast('支付成功！委托代办已生效，已生成专属服务清单与企微顾问');
+    showToast(
+      isCustody
+        ? '扫码支付成功！可开具企业发票用于公司报销，请继续上传营业执照'
+        : '支付成功！委托代办已生效，已生成专属服务清单与企微顾问'
+    );
   }, [pay.phase, pay.paidOrder, order, payMethod, plan.finalPrice]);
 
   /**
@@ -398,9 +641,10 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
     },
   ];
 
-  // Checklist items for enterprise custody: 1. 支付 -> 2. 签署服务协议 -> 3. 官方渠道核验企业资质与托管建档 -> 4~7 后续承接
+  // Checklist items for enterprise custody:
+  // 1. 支付企业托管服务费用 -> 2. 上传营业执照 -> 3. 签署《企业服务委托单》服务协议 -> 4. 官方渠道核验企业资质与托管建档 -> 5~8 后续承接
   const custodyChecklistItems: Array<{
-    stepKey?: 'custody_pay' | 'custody_sign' | 'custody_verify';
+    stepKey?: 'custody_pay' | 'custody_license' | 'custody_sign' | 'custody_verify';
     title: string;
     desc: string;
     status: string;
@@ -432,33 +676,64 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
       isPrereq: !isPaid
     },
     {
+      stepKey: 'custody_license',
+      title: '上传营业执照',
+      desc: hasLicense
+        ? `已上传营业执照【${businessLicense?.fileName}】（${businessLicense?.fileSize}）${businessLicense?.ocr?.companyName ? `，识别企业名称：${businessLicense.ocr.companyName}` : ''}，将用于官方渠道核验企业资质及建立标准托管档案。`
+        : '请上传企业最新版营业执照正本或副本高清照片（支持 JPG、PNG 格式、10MB 以内），上传后系统自动识别工商注册信息，用于核验主体信息及托管建档。',
+      status: hasLicense ? 'completed' : isPaid ? 'in_progress' : 'waiting',
+      statusLabel: hasLicense
+        ? businessLicense?.ocr
+        ? '已上传 · 已识别'
+        : '已上传'
+        : isPaid
+        ? '进行中 · 待上传'
+        : '待支付后上传',
+      dept: '证照原件照片（JPG/PNG）',
+      time: hasLicense ? businessLicense?.uploadedAt || '已上传' : isPaid ? '预计 1 分钟' : '支付后上传',
+      isPrereq: isPaid && !hasLicense
+    },
+    {
       stepKey: 'custody_sign',
       title: '签署《企业服务委托单》服务协议',
       desc: isAgreementSigned
         ? `已完成《企业服务委托单》电子签署，明确委托方信息、服务范围、资料授权及企业现状确认，具有同等法律效力。`
+        : signStatus === '20'
+        ? '甲方签署已完成，乙方（上海班步企程科技有限公司）正在自动盖章，一般几分钟内完成，可稍后回来查看结果。'
+        : signStatus === '40' || signStatus === '50'
+        ? '上次签署未完成（拒签/撤销/签章失败或已作废），点击右侧「签署服务协议」可重新发起。'
         : '确认《企业服务委托单》中的委托方信息、托管服务内容、标准价格、企业现状及双方责任条款并完成在线签署。',
-      status: isAgreementSigned ? 'completed' : isPaid ? 'in_progress' : 'waiting',
+      status: isAgreementSigned ? 'completed' : isPaid && hasLicense ? 'in_progress' : 'waiting',
       statusLabel: isAgreementSigned
         ? '已签署生效'
-        : isPaid
+        : signStatus === '20'
+        ? '乙方盖章中'
+        : signStatus === '40' || signStatus === '50'
+        ? '未完成 · 可重新发起'
+        : isPaid && hasLicense
         ? '进行中 · 待签署'
-        : '待支付后签署',
+        : isPaid
+        ? '上传执照后签署'
+        : '待支付与传执照后签署',
       dept: '电子委托协议',
-      time: isAgreementSigned ? agreementSignedAt || '已签署' : isPaid ? '预计 1 分钟' : '支付后签署',
-      isPrereq: isPaid && !isAgreementSigned
+      time: isAgreementSigned
+        ? agreementSignedAt || '已签署'
+        : isPaid && hasLicense
+        ? '预计 1 分钟'
+        : '上传执照后签署',
+      isPrereq: isPaid && hasLicense && !isAgreementSigned
     },
     {
       stepKey: 'custody_verify',
       title: '官方渠道核验企业资质与托管建档',
-      desc:
-        isPaid && isAgreementSigned
-          ? `专属会计师正在通过官方渠道核验【${custodyInfo?.companyName || '委托企业'}】营业执照信息、注册地址及法定代表人信息，核验完成后立即建立标准托管档案（无需重复填报设立资料）。`
-          : `【前置条件：完成支付与服务协议签署后启动】由专属会计师通过官方渠道核验【${custodyInfo?.companyName || '委托企业'}】营业执照、注册地址及法定代表人信息并建立标准托管档案。`,
-      status: isPaid && isAgreementSigned ? 'in_progress' : 'waiting',
-      statusLabel: isPaid && isAgreementSigned ? '进行中 · 官方核验建档' : '支付并签约后启动',
+      desc: allCustodyPrereqsDone
+        ? `专属会计师正在通过官方渠道核验【${custodyInfo?.companyName || '委托企业'}】营业执照信息、注册地址及法定代表人信息，核验完成后立即建立标准托管档案（无需重复填报设立资料）。`
+        : `【前置条件：完成支付、上传营业执照并签署服务协议后启动】由专属会计师通过官方渠道核验【${custodyInfo?.companyName || '委托企业'}】营业执照、注册地址及法定代表人信息并建立标准托管档案。`,
+      status: allCustodyPrereqsDone ? 'in_progress' : 'waiting',
+      statusLabel: allCustodyPrereqsDone ? '进行中 · 官方核验建档' : '完成前三步后启动',
       dept: '专属财税团队',
-      time: isPaid && isAgreementSigned ? '预计 2 小时内完成' : '签约后 2 小时内',
-      isPrereq: isPaid && isAgreementSigned
+      time: allCustodyPrereqsDone ? '预计 2 小时内完成' : '签约后 2 小时内',
+      isPrereq: allCustodyPrereqsDone
     },
     {
       title: '银行基本户开户状态确认与协助',
@@ -562,7 +837,7 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
     <div className="pb-32">
       {/* Toast Notification */}
       {toast && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 bg-[#0F172A] text-white text-xs font-semibold px-5 py-2.5 rounded-full shadow-xl flex items-center gap-2 animate-in fade-in zoom-in-95 duration-200">
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[80] bg-[#0F172A] text-white text-xs font-semibold px-5 py-2.5 rounded-full shadow-xl flex items-center gap-2 animate-in fade-in zoom-in-95 duration-200">
           <CheckCircle2 className="w-4 h-4 text-[#36B39E]" />
           <span>{toast}</span>
         </div>
@@ -857,7 +1132,7 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
                   <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-5 pb-5 border-b border-emerald-100/80">
                     <div className="flex items-start sm:items-center gap-3.5">
                       <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-[#2AA894] to-[#36B39E] text-white flex items-center justify-center shadow-md shadow-emerald-600/20 ring-4 ring-emerald-100/90 shrink-0">
-                        {isCustody && (!isPaid || !isAgreementSigned) ? (
+                        {isCustody && !allCustodyPrereqsDone ? (
                           <ShieldCheck className="w-5 h-5 stroke-[2.2]" />
                         ) : (
                           <Check className="w-5 h-5 stroke-[2.8]" />
@@ -868,7 +1143,7 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
                           className={`inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-0.5 rounded-full mb-1.5 border ${
                             isCustody && !isPaid
                               ? 'text-amber-800 bg-amber-50/90 border-amber-200/80'
-                              : isCustody && !isAgreementSigned
+                              : isCustody && !allCustodyPrereqsDone
                               ? 'text-blue-800 bg-blue-50/90 border-blue-200/80'
                               : 'text-emerald-800 bg-emerald-100/80 border-emerald-200/60'
                           }`}
@@ -877,7 +1152,7 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
                             className={`w-1.5 h-1.5 rounded-full animate-pulse ${
                               isCustody && !isPaid
                                 ? 'bg-amber-500'
-                                : isCustody && !isAgreementSigned
+                                : isCustody && !allCustodyPrereqsDone
                                 ? 'bg-blue-500'
                                 : 'bg-emerald-500'
                             }`}
@@ -885,10 +1160,14 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
                           <span>
                             {isCustody
                               ? !isPaid
-                                ? '套餐方案已确认 · 请在下方完成支付与协议签署'
+                                ? '套餐方案已确认 · 请按步骤完成支付、上传执照与协议签署'
+                                : !hasLicense
+                                ? '付款已确认 · 请完成第 2 步上传营业执照'
                                 : !isAgreementSigned
-                                ? '付款已确认 · 请完成下方服务协议签署'
-                                : '支付与签约完成 · 官方渠道核验建档中'
+                                ? signStatus === '20'
+                                ? '甲方已签署 · 乙方自动盖章中'
+                                : '营业执照已上传 · 请完成第 3 步服务协议签署'
+                                : '支付、执照与签约完成 · 官方渠道核验建档中'
                               : '支付成功 · 委托代办已生效'}
                           </span>
                         </div>
@@ -972,7 +1251,8 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
                     <div className="bg-white/80 backdrop-blur-xs rounded-xl p-2.5 border border-emerald-100/70 shadow-2xs">
                       <span className="text-[11px] text-slate-400 block font-medium">订单编号</span>
                       <span className="font-semibold text-slate-800 text-xs font-mono mt-0.5 block truncate">
-                        {order.orderNo}
+                        {/* 托管线查单不回传 orderNo（2026-12-29 用户拍板改显开户单编号 scbUuid；旧存档无 scbUuid 回落 orderNo） */}
+                        {isCustody ? custodyScbUuid || order.orderNo : order.orderNo}
                       </span>
                     </div>
                     <div className="bg-white/80 backdrop-blur-xs rounded-xl p-2.5 border border-emerald-100/70 shadow-2xs">
@@ -1060,8 +1340,12 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
                     {isCustody
                       ? !isPaid
                         ? '第 1 步 · 待支付费用'
+                        : !hasLicense
+                        ? '第 2 步 · 待上传营业执照'
                         : !isAgreementSigned
-                        ? '第 2 步 · 待签署服务协议'
+                        ? signStatus === '20'
+                        ? '第 3 步 · 乙方盖章中'
+                        : '第 3 步 · 待签署服务协议'
                         : '已承接 · 官方核验建档中'
                       : effectiveSubmitted
                       ? '资料已提交 · 专员初审中'
@@ -1077,6 +1361,7 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
                     const isCurrentActive = item.isPrereq && isInProgress;
                     const stepKey = 'stepKey' in item ? item.stepKey : undefined;
                     const isCustodyPayStep = isCustody && stepKey === 'custody_pay';
+                    const isCustodyLicenseStep = isCustody && stepKey === 'custody_license';
                     const isCustodySignStep = isCustody && stepKey === 'custody_sign';
                     const isCustodyVerifyStep = isCustody && stepKey === 'custody_verify';
 
@@ -1154,12 +1439,14 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
                             </button>
                           )}
 
-                          {/* Custody Step 1: Single Pay Button opening Payment Modal */}
+                          {/* Custody Step 1: Single Pay Button — 打开支付弹窗并点击即下单出二维码（规格 §2.3）。
+                              走 openCustodyPayModal('scan') 而非直接 setShowCustodyPayModal(true)：后者只开弹窗不下单，
+                              二维码区会一直停在「暂未取到支付二维码」（2026-12-28 用户要求点立即支付直接出码） */}
                           {isCustodyPayStep && !isPaid && (
                             <button
                               type="button"
                               id="btn-open-custody-pay-modal"
-                              onClick={() => setShowCustodyPayModal(true)}
+                              onClick={() => openCustodyPayModal('scan')}
                               className="px-4 py-1.5 rounded-xl bg-[#2AA894] hover:bg-[#1D6C5E] text-white font-bold text-xs shadow-sm transition-all cursor-pointer inline-flex items-center gap-1.5 shrink-0"
                             >
                               <CreditCard className="w-3.5 h-3.5" />
@@ -1178,7 +1465,30 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
                             </button>
                           )}
 
-                          {/* Custody Step 2: Sign / View Service Agreement */}
+                          {/* Custody Step 2: Upload / View Business License */}
+                          {isCustodyLicenseStep && (
+                            <button
+                              type="button"
+                              id="btn-custody-upload-license"
+                              onClick={openLicenseModal}
+                              className={`px-3.5 py-1.5 rounded-xl font-bold text-xs transition-all cursor-pointer flex items-center gap-1.5 shrink-0 ${
+                                hasLicense
+                                  ? 'border border-emerald-300 bg-white hover:bg-emerald-50 text-[#1D6C5E]'
+                                  : isPaid
+                                  ? 'bg-[#2AA894] hover:bg-[#1D6C5E] text-white shadow-sm'
+                                  : 'border border-[#2AA894]/45 bg-[#F2FBF8] hover:bg-[#E4F7F1] text-[#1D6C5E]'
+                              }`}
+                            >
+                              {hasLicense ? (
+                                <FileCheck2 className="w-3.5 h-3.5" />
+                              ) : (
+                                <Upload className="w-3.5 h-3.5" />
+                              )}
+                              <span>{hasLicense ? '查看/重新上传' : '上传营业执照'}</span>
+                            </button>
+                          )}
+
+                          {/* Custody Step 3: Sign / View Service Agreement */}
                           {isCustodySignStep && (
                             <button
                               type="button"
@@ -1187,7 +1497,7 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
                               className={`px-3.5 py-1.5 rounded-xl font-bold text-xs transition-all cursor-pointer flex items-center gap-1.5 shrink-0 ${
                                 isAgreementSigned
                                   ? 'border border-emerald-300 bg-white hover:bg-emerald-50 text-[#1D6C5E]'
-                                  : isPaid
+                                  : isPaid && hasLicense
                                   ? 'bg-[#2AA894] hover:bg-[#1D6C5E] text-white shadow-sm'
                                   : 'border border-[#2AA894]/45 bg-[#F2FBF8] hover:bg-[#E4F7F1] text-[#1D6C5E]'
                               }`}
@@ -1197,7 +1507,7 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
                             </button>
                           )}
 
-                          {/* Custody Step 3: Official verification & edit custody info */}
+                          {/* Custody Step 4: Official verification & edit custody info */}
                           {isCustodyVerifyStep && onEditCustodyInfo && (
                             <button
                               type="button"
@@ -1348,7 +1658,7 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
                     支付企业托管服务费用
                   </h3>
                   <div className="text-[11px] text-slate-400 tabular-nums">
-                    订单号：{order.orderNo} · 应付金额：
+                    订单号：{custodyScbUuid || order.orderNo} · 应付金额：
                     <span className="font-bold text-[#1D6C5E]">¥{formatMoney(finalPrice)}.00</span>
                   </div>
                 </div>
@@ -1448,50 +1758,31 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
                     <Info className="w-4 h-4 text-[#2AA894] shrink-0 mt-0.5" />
                     <div className="leading-relaxed text-slate-700">
                       <span className="font-bold text-[#1D6C5E]">扫码支付可通过公司报销：</span>
-                      您可先使用个人微信或支付宝扫码快捷支付，付款完成后平台将提供电子付款回执，并支持开具委托企业抬头的增值税电子发票，方便您直接提交公司财务报销入账。
+                      您可先使用个人微信扫码快捷支付，付款完成后平台将提供电子付款回执，并支持开具委托企业抬头的增值税电子发票，方便您直接提交公司财务报销入账。
                     </div>
                   </div>
 
-                  {/* Channel Selector & QR Code */}
+                  {/* 真实二维码（规格 §2.3）：下单接口返回的 codeUrl 现渲染，状态位与注册线收银台一致；
+                      渠道选择器与假二维码（演示口径）已按 2026-12-28 用户拍板移除 —— 支付宝出不了码 */}
                   <div className="rounded-xl bg-slate-50/70 border border-slate-200/80 p-4 flex flex-col items-center text-center space-y-3">
-                    <div className="inline-flex items-center gap-1.5 p-1 rounded-xl bg-white border border-slate-200/80">
-                      <button
-                        type="button"
-                        onClick={() => setCustodyScanChannel('wechat')}
-                        className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                          custodyScanChannel === 'wechat'
-                            ? 'bg-emerald-50 text-emerald-700'
-                            : 'text-slate-500 hover:text-slate-800'
-                        }`}
-                      >
-                        微信扫码
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setCustodyScanChannel('alipay')}
-                        className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                          custodyScanChannel === 'alipay'
-                            ? 'bg-blue-50 text-blue-700'
-                            : 'text-slate-500 hover:text-slate-800'
-                        }`}
-                      >
-                        支付宝扫码
-                      </button>
-                    </div>
-
                     <div className="w-44 h-44 bg-white border border-slate-200 rounded-xl p-3 flex items-center justify-center relative shadow-2xs">
-                      <QrCode className="w-36 h-36 text-slate-800" />
-                      <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                        <div className="w-8 h-8 rounded-lg bg-white border border-slate-200 shadow-2xs flex items-center justify-center">
-                          <span
-                            className={`text-xs font-bold ${
-                              custodyScanChannel === 'wechat' ? 'text-emerald-600' : 'text-blue-600'
-                            }`}
-                          >
-                            {custodyScanChannel === 'wechat' ? '微' : '支'}
-                          </span>
-                        </div>
-                      </div>
+                      {pay.phase === 'creating' && (
+                        <span className="text-xs text-slate-400">正在生成支付二维码…</span>
+                      )}
+
+                      {pay.phase !== 'creating' && pay.error && (
+                        <span className="text-xs text-red-500 leading-relaxed px-2">{pay.error}</span>
+                      )}
+
+                      {pay.phase !== 'creating' && !pay.error && pay.qr && (
+                        <PayQrCode source={pay.qr} className="w-36 h-36" />
+                      )}
+
+                      {pay.phase !== 'creating' && !pay.error && !pay.qr && (
+                        <span className="text-xs text-slate-400">
+                          {pay.configured ? '暂未取到支付二维码' : '在线支付尚未开通'}
+                        </span>
+                      )}
                     </div>
 
                     <div className="space-y-0.5 tabular-nums">
@@ -1499,10 +1790,21 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
                         ¥{formatMoney(finalPrice)}.00
                       </div>
                       <p className="text-[11px] text-slate-500">
-                        请打开手机{custodyScanChannel === 'wechat' ? '微信' : '支付宝'}扫描上方二维码付款
-                        <span className="block text-slate-400 mt-0.5">（演示环境可直接点击下方按钮完成）</span>
+                        请打开手机微信扫码付款
+                        <span className="block text-slate-400 mt-0.5">
+                          {pay.phase === 'awaiting' && pay.remainingMs > 0
+                            ? `二维码 ${Math.ceil(pay.remainingMs / 1000)} 秒后失效，付款完成后本页会自动刷新状态`
+                            : '付款完成后本页会自动刷新状态'}
+                        </span>
                       </p>
                     </div>
+
+                    {/* 轮询期间的网络抖动只是提示，二维码照常显示（同注册线收银台） */}
+                    {pay.pollError && (
+                      <p className="text-[11px] text-amber-600 leading-relaxed">
+                        查询支付结果暂时不通（已重试 {pay.pollError.attempts} 次），二维码仍可继续扫
+                      </p>
+                    )}
                   </div>
                 </div>
               ) : (
@@ -1617,27 +1919,31 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
               >
                 {isPaid ? '关闭' : '稍后支付'}
               </button>
-              {!isPaid && (
+              {/* 扫码：真实二维码 + 自动轮询，没有「确认已支付」按钮（服务端没确认就标已付是假终态）；
+                  只留重新出码 —— 过期码不可复用，必须换新订单（规格 §2.3 口径不变） */}
+              {!isPaid && custodyPayTab === 'scan' && (
                 <button
                   type="button"
-                  id={custodyPayTab === 'scan' ? 'btn-confirm-custody-scan-pay' : 'btn-confirm-custody-bank-pay'}
+                  id="btn-custody-scan-restart"
+                  disabled={!pay.configured || !busUnionId || pay.phase === 'creating'}
+                  onClick={startCustodyScanPay}
+                  className="px-5 py-2 rounded-full bg-[#2AA894] hover:bg-[#1D6C5E] text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  <span>{pay.phase === 'awaiting' ? '二维码失效？重新出码' : '获取 / 重新出码'}</span>
+                </button>
+              )}
+              {!isPaid && custodyPayTab === 'bank' && (
+                <button
+                  type="button"
+                  id="btn-confirm-custody-bank-pay"
                   disabled={isProcessingCustodyPay}
-                  onClick={() =>
-                    handleCustodyCompletePayment(
-                      custodyPayTab === 'scan' ? custodyScanChannel : 'bank'
-                    )
-                  }
+                  onClick={handleCustodyBankTransfer}
                   className="px-5 py-2 rounded-full bg-[#2AA894] hover:bg-[#1D6C5E] text-white text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5"
                 >
                   <Check className="w-3.5 h-3.5 stroke-[2.5]" />
                   <span>
-                    {isProcessingCustodyPay
-                      ? custodyPayTab === 'scan'
-                        ? '正在确认支付结果...'
-                        : '正在登记转账信息...'
-                      : custodyPayTab === 'scan'
-                      ? `确认已完成${custodyScanChannel === 'wechat' ? '微信' : '支付宝'}扫码支付`
-                      : '我已完成银行转账，提交核账'}
+                    {isProcessingCustodyPay ? '正在登记转账信息...' : '我已完成银行转账，提交核账'}
                   </span>
                 </button>
               )}
@@ -2102,7 +2408,19 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
 
             {isCustody ? (
               <div className="pt-3.5 mt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shrink-0">
-                {isCustody && !isAgreementSigned ? (
+                {isAgreementSigned ? (
+                  <div className="text-xs text-emerald-700 font-medium">
+                    已电子签署生效（签署时间：{agreementSignedAt || '已完成'}）
+                  </div>
+                ) : signStatus === '20' ? (
+                  <div className="text-xs text-slate-600">
+                    甲方已完成签署，乙方（上海班步企程科技有限公司）正在自动盖章，一般几分钟内完成。
+                  </div>
+                ) : signStatus === '40' || signStatus === '50' ? (
+                  <div className="text-xs text-amber-700">
+                    上次签署未完成（{signStatus === '40' ? '拒签/撤销/签章失败' : '已作废'}），可重新发起签署。
+                  </div>
+                ) : (
                   <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
                     <input
                       type="checkbox"
@@ -2112,16 +2430,85 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
                     />
                     <span>我已确认上述《企业服务委托单》内容与费用无误，同意电子签署生效</span>
                   </label>
-                ) : (
-                  <div className="text-xs text-emerald-700 font-medium">
-                    {isCustody && isAgreementSigned
-                      ? `已电子签署生效（签署时间：${agreementSignedAt || '已完成'}）`
-                      : ''}
-                  </div>
                 )}
 
                 <div className="flex items-center justify-end gap-2 shrink-0">
-                  {isCustody && !isAgreementSigned ? (
+                  {isAgreementSigned ? (
+                    <>
+                      {/* 法大大合同页/下载页（接口文档 §二/§三 返回）；旧档没有快照时静默隐藏，只剩关闭 */}
+                      {custodySign?.viewUrl && (
+                        <a
+                          href={custodySign.viewUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-4 py-2 rounded-full border border-slate-200 text-slate-600 hover:bg-slate-50 text-xs font-medium transition-colors inline-flex items-center gap-1"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>查看合同</span>
+                        </a>
+                      )}
+                      {custodySign?.downloadUrl && (
+                        <a
+                          href={custodySign.downloadUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="px-4 py-2 rounded-full border border-slate-200 text-slate-600 hover:bg-slate-50 text-xs font-medium transition-colors inline-flex items-center gap-1"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>下载合同</span>
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHasAgreed(true);
+                          setShowAgreementModal(false);
+                        }}
+                        className="px-5 py-2 rounded-full bg-[#36B39E] hover:bg-[#2AA894] text-white text-xs font-bold cursor-pointer transition-colors"
+                      >
+                        关闭
+                      </button>
+                    </>
+                  ) : signStatus === '20' ? (
+                    <>
+                      {onRefreshSignStatus && (
+                        <button
+                          type="button"
+                          onClick={() => void silentRefreshSignStatus(true)}
+                          className="px-4 py-2 rounded-full border border-slate-200 text-slate-600 hover:bg-slate-50 text-xs font-medium cursor-pointer transition-colors inline-flex items-center gap-1"
+                        >
+                          <Clock className="w-3 h-3" />
+                          <span>刷新状态</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setShowAgreementModal(false)}
+                        className="px-5 py-2 rounded-full bg-[#36B39E] hover:bg-[#2AA894] text-white text-xs font-bold cursor-pointer transition-colors"
+                      >
+                        暂不签署
+                      </button>
+                    </>
+                  ) : signStatus === '40' || signStatus === '50' ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setShowAgreementModal(false)}
+                        className="px-4 py-2 rounded-full border border-slate-200 text-slate-600 hover:bg-slate-50 text-xs font-medium cursor-pointer transition-colors"
+                      >
+                        暂不签署
+                      </button>
+                      <button
+                        type="button"
+                        id="btn-reinitiate-custody-sign"
+                        onClick={handleCustodySignClick}
+                        className="px-5 py-2 rounded-full bg-[#2AA894] hover:bg-[#1D6C5E] text-white text-xs font-bold cursor-pointer transition-colors inline-flex items-center gap-1.5"
+                      >
+                        <PenTool className="w-3.5 h-3.5" />
+                        <span>重新发起签署</span>
+                      </button>
+                    </>
+                  ) : (
                     <>
                       <button
                         type="button"
@@ -2133,39 +2520,13 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
                       <button
                         type="button"
                         id="btn-confirm-sign-custody-agreement"
-                        onClick={() => {
-                          if (!signConfirmChecked) {
-                            showToast('请先勾选确认同意《企业服务委托单》内容');
-                            return;
-                          }
-                          setHasAgreed(true);
-                          if (onSignAgreement) {
-                            onSignAgreement();
-                          }
-                          setShowAgreementModal(false);
-                          showToast(
-                            isPaid
-                              ? '《企业服务委托单》签署成功！官方渠道核验与托管建档已启动'
-                              : '《企业服务委托单》已签署！请完成第 1 步付款以启动官方核验建档'
-                          );
-                        }}
+                        onClick={handleCustodySignClick}
                         className="px-5 py-2 rounded-full bg-[#2AA894] hover:bg-[#1D6C5E] text-white text-xs font-bold cursor-pointer transition-colors inline-flex items-center gap-1.5"
                       >
                         <PenTool className="w-3.5 h-3.5" />
                         <span>确认并签署服务协议</span>
                       </button>
                     </>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setHasAgreed(true);
-                        setShowAgreementModal(false);
-                      }}
-                      className="px-5 py-2 rounded-full bg-[#36B39E] hover:bg-[#2AA894] text-white text-xs font-bold cursor-pointer transition-colors"
-                    >
-                      {isPaid || isAgreementSigned ? '关闭' : '我已阅读并同意签署'}
-                    </button>
                   )}
                 </div>
               </div>
@@ -2388,6 +2749,234 @@ export const AgreementAndPaymentStep: React.FC<AgreementAndPaymentStepProps> = (
               >
                 确认作废
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ============================================================================== */}
+      {/* ============== MODAL: UPLOAD BUSINESS LICENSE (CUSTODY STEP 2) =============== */}
+      {/* ============================================================================== */}
+      {showLicenseModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => {
+            // 上传在途不关弹窗：请求结果还要写回本组件的 OCR 展示态
+            if (!isUploadingLicense) setShowLicenseModal(false);
+          }}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-lg w-full p-5 sm:p-6 border border-slate-200/80 shadow-2xl animate-in fade-in zoom-in-95 duration-150"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3.5 border-b border-slate-100 mb-4">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[#E6F7F2] text-[#2AA894] flex items-center justify-center shrink-0">
+                  <Upload className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm sm:text-base font-bold text-slate-800">上传企业营业执照</h3>
+                  <p className="text-[11px] text-slate-400">
+                    委托主体：{custodyInfo?.companyName || '待确认企业'} · 仅用于官方渠道资质核验与托管建档
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!isUploadingLicense) setShowLicenseModal(false);
+                }}
+                className="w-7 h-7 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 cursor-pointer"
+                aria-label="关闭弹窗"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {/* Hidden File Input */}
+            <input
+              ref={licenseInputRef}
+              type="file"
+              accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file && !isUploadingLicense) {
+                  handleLicenseFileSelect(file);
+                }
+                e.target.value = '';
+              }}
+            />
+
+            {/* Upload Dropzone */}
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDraggingLicense(true);
+              }}
+              onDragLeave={() => setIsDraggingLicense(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDraggingLicense(false);
+                const file = e.dataTransfer.files?.[0];
+                if (file && !isUploadingLicense) {
+                  handleLicenseFileSelect(file);
+                }
+              }}
+              onClick={() => {
+                if (!isUploadingLicense) licenseInputRef.current?.click();
+              }}
+              className={`rounded-xl border-2 border-dashed p-5 text-center transition-all cursor-pointer ${
+                isDraggingLicense
+                  ? 'border-[#2AA894] bg-[#F0FAF7]'
+                  : draftLicense
+                  ? 'border-emerald-300 bg-emerald-50/35 hover:border-[#2AA894]'
+                  : 'border-slate-200 bg-slate-50/60 hover:border-[#2AA894]/70 hover:bg-[#F7FCFA]'
+              }`}
+            >
+              {draftLicense ? (
+                <div className="space-y-3">
+                  {localLicensePreviewUrl ? (
+                    <div className="mx-auto max-h-44 overflow-hidden rounded-lg border border-slate-200 bg-white p-1 inline-block">
+                      <img
+                        src={localLicensePreviewUrl}
+                        alt="营业执照预览"
+                        className="max-h-40 w-auto object-contain rounded"
+                      />
+                    </div>
+                  ) : (
+                    <div className="w-12 h-12 rounded-xl bg-emerald-100 text-[#1D6C5E] flex items-center justify-center mx-auto">
+                      <FileCheck2 className="w-6 h-6" />
+                    </div>
+                  )}
+                  <div>
+                    <div className="text-xs font-bold text-slate-800 break-all">
+                      {draftLicense.fileName}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                      文件大小：{draftLicense.fileSize} · 选择时间：{draftLicense.uploadedAt}
+                    </div>
+                  </div>
+                  <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#1D6C5E] bg-white px-3 py-1 rounded-lg border border-emerald-200">
+                    <Upload className="w-3 h-3" />
+                    <span>点击或拖拽更换其他文件</span>
+                  </div>
+                </div>
+              ) : (
+                <div className="py-3 space-y-2">
+                  <div className="w-11 h-11 rounded-xl bg-white border border-slate-200 text-[#2AA894] flex items-center justify-center mx-auto shadow-2xs">
+                    <ImageIcon className="w-5 h-5" />
+                  </div>
+                  <div className="text-xs font-bold text-slate-800">
+                    点击选择文件，或将营业执照拖拽至此区域
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    支持营业执照正本或副本高清照片 / 电子营业执照（JPG、PNG 格式，10MB 以内）；上传后系统将自动识别工商注册信息
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {/* OCR 识别结果（接口文档 §一 返回）：上传成功后展示、供用户核对工商注册信息；不符可重新选图再传 */}
+            {licenseOcr && (
+              <div className="mt-3.5 p-3.5 rounded-xl bg-emerald-50/50 border border-emerald-200/70">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-[#1D6C5E] mb-2">
+                  <FileCheck2 className="w-3.5 h-3.5" />
+                  <span>营业执照识别结果（请核对）</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5 text-[11px]">
+                  <div className="flex gap-1.5 min-w-0">
+                    <span className="text-slate-400 shrink-0">企业名称</span>
+                    <span className="text-slate-700 font-medium break-all">{licenseOcr.companyName || '—'}</span>
+                  </div>
+                  <div className="flex gap-1.5 min-w-0">
+                    <span className="text-slate-400 shrink-0">信用代码</span>
+                    <span className="text-slate-700 font-medium break-all">{licenseOcr.creditCode || '—'}</span>
+                  </div>
+                  <div className="flex gap-1.5 min-w-0">
+                    <span className="text-slate-400 shrink-0">法定代表人</span>
+                    <span className="text-slate-700 font-medium break-all">{licenseOcr.legalRepName || '—'}</span>
+                  </div>
+                  <div className="flex gap-1.5 min-w-0">
+                    <span className="text-slate-400 shrink-0">企业类型</span>
+                    <span className="text-slate-700 font-medium break-all">{licenseOcr.companyType || '—'}</span>
+                  </div>
+                  <div className="flex gap-1.5 min-w-0 sm:col-span-2">
+                    <span className="text-slate-400 shrink-0">注册地址</span>
+                    <span className="text-slate-700 font-medium break-all">{licenseOcr.regAddress || '—'}</span>
+                  </div>
+                  <div className="flex gap-1.5 min-w-0">
+                    <span className="text-slate-400 shrink-0">成立日期</span>
+                    <span className="text-slate-700 font-medium">{licenseOcr.establishDate || '—'}</span>
+                  </div>
+                  <div className="flex gap-1.5 min-w-0">
+                    <span className="text-slate-400 shrink-0">有效期</span>
+                    <span className="text-slate-700 font-medium">{licenseOcr.validPeriod || '—'}</span>
+                  </div>
+                  <div className="flex gap-1.5 min-w-0 sm:col-span-2">
+                    <span className="text-slate-400 shrink-0">注册资本</span>
+                    <span className="text-slate-700 font-medium break-all">{licenseOcr.capital || '—'}</span>
+                  </div>
+                </div>
+                {licenseOcr.business && (
+                  <div className="mt-1.5 flex gap-1.5 text-[11px] min-w-0">
+                    <span className="text-slate-400 shrink-0">经营范围</span>
+                    <span className="text-slate-600 leading-relaxed break-all">{licenseOcr.business}</span>
+                  </div>
+                )}
+                <p className="mt-2 text-[11px] text-slate-400">
+                  识别结果与执照不符时，请在上方区域重新选择更清晰的图片后再次上传。
+                </p>
+              </div>
+            )}
+
+            {/* Upload guidance（设计稿此处还有「使用示例营业执照」demo 按钮，2026-12-29 用户要求删除） */}
+            <div className="mt-3.5 p-3 rounded-xl bg-slate-50 border border-slate-200/70">
+              <div className="text-[11px] text-slate-500 leading-relaxed">
+                请确保统一社会信用代码、企业名称、法定代表人及公章区域清晰完整，无反光遮挡。
+              </div>
+            </div>
+
+            {/* Footer actions */}
+            <div className="pt-4 mt-4 border-t border-slate-100 flex items-center justify-end gap-2.5">
+              {licenseOcr ? (
+                /* 已出识别结果：单「完成」按钮收口（本次真上传过才 toast）；想换图可在上方重新选择 */
+                <button
+                  type="button"
+                  id="btn-license-upload-done"
+                  onClick={handleLicenseModalDone}
+                  className="px-5 py-2 rounded-xl bg-[#36B39E] hover:bg-[#2AA894] text-white text-xs font-bold cursor-pointer transition-colors"
+                >
+                  完成
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowLicenseModal(false)}
+                    disabled={isUploadingLicense}
+                    className="px-4 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed text-slate-600 text-xs font-medium cursor-pointer transition-colors"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-confirm-upload-license"
+                    onClick={handleConfirmLicenseUpload}
+                    disabled={!draftLicense || isUploadingLicense}
+                    className="px-5 py-2 rounded-xl bg-[#2AA894] hover:bg-[#1D6C5E] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold cursor-pointer transition-colors inline-flex items-center gap-1.5 shadow-sm"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    <span>
+                      {isUploadingLicense
+                        ? '上传识别中…'
+                        : hasLicense
+                        ? '保存更新营业执照'
+                        : '确认上传营业执照'}
+                    </span>
+                  </button>
+                </>
+              )}
             </div>
           </div>
         </div>
